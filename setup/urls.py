@@ -4,7 +4,14 @@ from django.contrib.auth import views as auth_views
 from core.forms import CustomLoginForm
 from django.conf import settings
 from django.conf.urls.static import static
-from clientes.views import listar_clientes, listar_empresas, salvar_cliente, salvar_empresa
+from clientes.views import (
+    listar_clientes,
+    listar_empresas,
+    salvar_cliente,
+    salvar_empresa,
+    sincronizar_clientes,
+    exportar_sincronizacao_csv,
+)
 from django.views.generic import TemplateView, RedirectView
 from core.views import (
     gerenciamento_processos,
@@ -91,6 +98,10 @@ urlpatterns = [
     path('api/empresas/', listar_empresas, name='listar_empresas'),
     path('api/empresas/salvar/', salvar_empresa, name='criar_empresa'),
     path('api/empresas/<int:empresa_id>/salvar/', salvar_empresa, name='editar_empresa'),
+
+    # Sincronização de clientes (planilha Domínio -> Supera / Nibo / Asaas)
+    path('clientes/sincronizar/', sincronizar_clientes, name='sincronizar_clientes'),
+    path('clientes/sincronizar/exportar.csv', exportar_sincronizacao_csv, name='exportar_sincronizacao_csv'),
 
     # Dashboard
     path('api/notificacoes/<int:notificacao_id>/lida/', marcar_notificacao_lida, name='marcar_notificacao_lida'),

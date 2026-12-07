@@ -1,0 +1,168 @@
+.sync-page {
+    padding: 20px 30px 40px;
+    color: var(--light-font2);
+}
+
+.sync-titulo {
+    color: var(--light-font2);
+    margin-bottom: 20px;
+}
+
+/* Mensagens */
+.sync-mensagens { margin-bottom: 20px; display: grid; gap: 8px; }
+.sync-mensagem { padding: 12px 16px; border-radius: 8px; font-weight: 600; }
+.sync-mensagem--error   { color: var(--st-vencido);   background: var(--st-vencido-background); }
+.sync-mensagem--warning { color: var(--st-vencendo);  background: var(--st-vencendo-background); }
+.sync-mensagem--success { color: var(--st-concluido); background: var(--st-concluido-background); }
+
+/* Formulário */
+.sync-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 24px;
+    padding: 20px;
+    border-radius: 12px;
+    background: var(--background-doc);
+}
+
+.sync-form label { color: var(--light-font); }
+
+.sync-form__arquivo { display: flex; flex-direction: column; gap: 8px; }
+.sync-form__arquivo label { font-weight: bold; color: #8c8f94; }
+.sync-form__arquivo input { color: var(--light-font2); }
+
+.sync-form__destinos {
+    border: 1px solid var(--contour-form);
+    border-radius: 8px;
+    padding: 8px 16px 12px;
+    display: flex;
+    gap: 18px;
+}
+.sync-form__destinos legend { font-weight: bold; color: #8c8f94; padding: 0 6px; }
+
+.sync-form__dryrun { font-weight: bold; padding-bottom: 12px; }
+.sync-form__dryrun small { font-weight: normal; color: var(--icons); }
+
+.sync-form input[type="checkbox"] { accent-color: var(--main); margin-right: 4px; }
+
+.sync-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    background-color: #172d44;
+    color: #ffffff;
+    border: none;
+    padding: 10px 24px;
+    border-radius: 6px;
+    font-size: 0.95rem;
+    font-weight: bold;
+    cursor: pointer;
+    text-decoration: none;
+    box-shadow: 0 4px 6px rgba(0, 0, 0, 0.15);
+    transition: background-color 0.2s ease, transform 0.1s ease;
+}
+.sync-btn:hover { background-color: #0f1e2e; }
+.sync-btn:active { transform: translateY(1px); }
+.sync-btn:disabled { opacity: .6; cursor: wait; }
+.sync-btn--secundario { background-color: var(--main); }
+.sync-btn--secundario:hover { filter: brightness(.9); background-color: var(--main); }
+
+/* Resultado */
+.sync-resultado { margin-top: 30px; }
+
+.sync-resultado__header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 16px;
+}
+.sync-resultado__header h2 { display: flex; align-items: center; gap: 10px; }
+.sync-arquivo { color: var(--icons); margin-top: 4px; }
+
+.sync-tag { font-size: .75rem; padding: 4px 10px; border-radius: 20px; }
+.sync-tag--simulacao { color: var(--st-vencendo); background: var(--st-vencendo-background); }
+.sync-tag--real      { color: var(--st-concluido); background: var(--st-concluido-background); }
+
+/* Cards */
+.sync-cards {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 16px;
+    margin-bottom: 24px;
+}
+.sync-card {
+    background: var(--background-doc);
+    border-radius: 12px;
+    padding: 16px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    border-top: 4px solid var(--main);
+}
+.sync-card--alerta { border-top-color: var(--st-vencendo); }
+.sync-card__titulo { font-weight: bold; color: #8c8f94; text-transform: uppercase; font-size: .8rem; }
+.sync-card__numero { font-size: 2rem; }
+.sync-card__detalhe { color: var(--icons); font-size: .85rem; }
+.sync-card__lista { list-style: none; display: grid; gap: 4px; }
+.sync-card__lista li { display: flex; justify-content: space-between; font-size: .9rem; }
+.sync-card__erro { color: var(--st-vencido); }
+
+/* Tabela */
+.sync-tabela-wrapper { overflow-x: auto; border-radius: 12px; }
+.sync-tabela {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--background-doc);
+    font-size: .9rem;
+}
+.sync-tabela th, .sync-tabela td {
+    padding: 10px 12px;
+    text-align: left;
+    border-bottom: 1px solid var(--area-background);
+    vertical-align: top;
+}
+.sync-tabela th { background: var(--table-cliente); color: var(--light-font2); }
+.sync-linha--alerta { background: var(--st-vencendo-background); }
+.sync-linha--alerta td:first-child { box-shadow: inset 4px 0 0 var(--st-vencendo); }
+.sync-doc-tipo, .sync-id { display: block; color: var(--icons); font-size: .75rem; }
+.sync-vazio { text-align: center; color: var(--icons); }
+
+.sync-status {
+    display: inline-block;
+    padding: 3px 10px;
+    border-radius: 20px;
+    font-weight: 600;
+    font-size: .8rem;
+    white-space: nowrap;
+}
+.sync-status[data-status="criado"]     { color: var(--st-concluido); background: var(--st-concluido-background); }
+.sync-status[data-status="criaria"]    { color: var(--st-ativo);     background: var(--st-ativo-background); }
+.sync-status[data-status="existente"]  { color: var(--light-font);   background: var(--area-background); }
+.sync-status[data-status="ignorado"]   { color: var(--st-vencendo);  background: var(--st-vencendo-background); }
+.sync-status[data-status="erro"]       { color: var(--st-vencido);   background: var(--st-vencido-background); }
+.sync-status[data-status="desativado"] { color: var(--icons); }
+
+.sync-alerta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 6px 4px 0;
+    padding: 3px 10px;
+    border-radius: 20px;
+    font-size: .8rem;
+    font-weight: 600;
+    color: var(--st-vencido);
+    background: var(--st-vencido-background);
+    white-space: nowrap;
+}
+
+.sync-mensagens-cliente summary { cursor: pointer; color: var(--icons); font-size: .8rem; }
+.sync-mensagens-cliente ul { margin: 6px 0 0 18px; font-size: .8rem; }
+
+/* Avisos gerais */
+.sync-avisos { margin-top: 24px; display: grid; gap: 10px; }
+.sync-avisos details { background: var(--background-doc); border-radius: 8px; padding: 12px 16px; }
+.sync-avisos summary { cursor: pointer; font-weight: bold; }
+.sync-avisos ul { margin: 10px 0 0 20px; font-size: .9rem; display: grid; gap: 4px; }
+.sync-avisos__erro { color: var(--st-vencido); }

@@ -1,0 +1,192 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Sincronizar Clientes | Supera{% endblock %}
+
+{% block extra_css %}
+    <link rel="stylesheet" href="{% static 'css/sincronizar_clientes.css' %}?v=1"/>
+{% endblock %}
+
+{% block content %}
+<div class="sync-page">
+  <h1 class="sync-titulo">Sincronizar Clientes</h1>
+
+  {% if messages %}
+  <div class="sync-mensagens">
+    {% for message in messages %}
+    <div class="sync-mensagem sync-mensagem--{{ message.tags }}">{{ message }}</div>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  <form method="post" enctype="multipart/form-data" class="sync-form" id="formSync">
+    {% csrf_token %}
+    <div class="sync-form__arquivo">
+      <label for="arquivo">Planilha do Domínio (.xls ou .xlsx)</label>
+      <input type="file" name="arquivo" id="arquivo" accept=".xls,.xlsx" required>
+    </div>
+
+    <fieldset class="sync-form__destinos">
+      <legend>Sistemas de destino</legend>
+      <label><input type="checkbox" name="sync_db" {% if form.sync_db %}checked{% endif %}> Supera</label>
+      <label><input type="checkbox" name="sync_nibo" {% if form.sync_nibo %}checked{% endif %}> Nibo</label>
+      <label><input type="checkbox" name="sync_asaas" {% if form.sync_asaas %}checked{% endif %}> Asaas</label>
+    </fieldset>
+
+    <label class="sync-form__dryrun">
+      <input type="checkbox" name="dry_run" id="dry_run" {% if form.dry_run %}checked{% endif %}>
+      Modo Simulação <small>(não grava no banco nem envia às APIs)</small>
+    </label>
+
+    <button type="submit" class="sync-btn" id="btnSync">
+      <i class="fa-solid fa-arrows-rotate"></i> <span>Processar</span>
+    </button>
+  </form>
+
+  {% if relatorio %}
+  <section class="sync-resultado">
+    <div class="sync-resultado__header">
+      <div>
+        <h2>Relatório {% if relatorio.dry_run %}<span class="sync-tag sync-tag--simulacao">Simulação</span>{% else %}<span class="sync-tag sync-tag--real">Execução real</span>{% endif %}</h2>
+        {% if relatorio.arquivo %}<p class="sync-arquivo"><i class="fa-regular fa-file-excel"></i> {{ relatorio.arquivo }}</p>{% endif %}
+      </div>
+      <a href="{% url 'exportar_sincronizacao_csv' %}" class="sync-btn sync-btn--secundario">
+        <i class="fa-solid fa-file-csv"></i> Exportar CSV
+      </a>
+    </div>
+
+    <div class="sync-cards">
+      <div class="sync-card">
+        <span class="sync-card__titulo">Planilha</span>
+        <strong class="sync-card__numero">{{ cards.total_registros }}</strong>
+        <span class="sync-card__detalhe">registros · {{ cards.processados }} processados</span>
+      </div>
+      {% for d in cards.destinos %}
+      <div class="sync-card">
+        <span class="sync-card__titulo">{{ d.nome }}</span>
+        <ul class="sync-card__lista">
+          <li><span>{% if relatorio.dry_run %}Serão criados{% else %}Criados{% endif %}</span><strong>{{ d.criados }}</strong></li>
+          <li><span>Já existentes</span><strong>{{ d.existentes }}</strong></li>
+          <li><span>Ignorados</span><strong>{{ d.ignorados }}</strong></li>
+          <li class="{% if d.erros %}sync-card__erro{% endif %}"><span>Erros</span><strong>{{ d.erros }}</strong></li>
+        </ul>
+      </div>
+      {% endfor %}
+      <div class="sync-card sync-card--alerta">
+        <span class="sync-card__titulo">Alertas</span>
+        <ul class="sync-card__lista">
+          <li><span>Inativos no Nibo</span><strong>{{ cards.inativos_nibo }}</strong></li>
+          <li><span>Documentos inválidos</span><strong>{{ cards.docs_invalidos }}</strong></li>
+          <li class="{% if cards.erros %}sync-card__erro{% endif %}"><span>Erros</span><strong>{{ cards.erros }}</strong></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="sync-tabela-wrapper">
+      <table class="sync-tabela">
+        <thead>
+          <tr>
+            <th>Código</th>
+            <th>Nome</th>
+            <th>Documento</th>
+            <th>Supera</th>
+            <th>Nibo</th>
+            <th>Asaas</th>
+            <th>Alertas</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for l in linhas %}
+          <tr class="{% if l.alertas %}sync-linha--alerta{% endif %}">
+            <td>{{ l.code }}</td>
+            <td>{{ l.name|default:"(sem nome)" }}</td>
+            <td>{{ l.doc }} <small class="sync-doc-tipo">{{ l.doc_type }}</small></td>
+            <td><span class="sync-status" data-status="{{ l.db }}">{{ l.db_label }}</span></td>
+            <td>
+              <span class="sync-status" data-status="{{ l.nibo }}">{{ l.nibo_label }}</span>
+              {% if l.nibo_id %}<small class="sync-id" title="{{ l.nibo_id }}">{{ l.nibo_id|truncatechars:14 }}</small>{% endif %}
+            </td>
+            <td>
+              <span class="sync-status" data-status="{{ l.asaas }}">{{ l.asaas_label }}</span>
+              {% if l.asaas_id %}<small class="sync-id" title="{{ l.asaas_id }}">{{ l.asaas_id|truncatechars:14 }}</small>{% endif %}
+            </td>
+            <td>
+              {% for a in l.alertas %}
+              <span class="sync-alerta">
+                {% if a == 'Inativo no Nibo' %}<i class="fa-solid fa-user-slash"></i>{% elif a == 'Documento inválido' %}<i class="fa-solid fa-id-card"></i>{% else %}<i class="fa-solid fa-triangle-exclamation"></i>{% endif %}
+                {{ a }}
+              </span>
+              {% endfor %}
+              {% if l.messages %}
+              <details class="sync-mensagens-cliente">
+                <summary>{{ l.messages|length }} mensage{{ l.messages|length|pluralize:"m,ns" }}</summary>
+                <ul>{% for m in l.messages %}<li>{{ m }}</li>{% endfor %}</ul>
+              </details>
+              {% endif %}
+            </td>
+          </tr>
+          {% empty %}
+          <tr><td colspan="7" class="sync-vazio">Nenhum cliente processado.</td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    {% if relatorio.erros or relatorio.avisos or relatorio.avisos_parser %}
+    <div class="sync-avisos">
+      {% if relatorio.erros %}
+      <details open>
+        <summary>Erros ({{ relatorio.erros|length }})</summary>
+        <ul class="sync-avisos__erro">{% for e in relatorio.erros %}<li>{{ e }}</li>{% endfor %}</ul>
+      </details>
+      {% endif %}
+      {% if relatorio.avisos %}
+      <details>
+        <summary>Avisos da sincronização ({{ relatorio.avisos|length }})</summary>
+        <ul>{% for a in relatorio.avisos %}<li>{{ a }}</li>{% endfor %}</ul>
+      </details>
+      {% endif %}
+      {% if relatorio.avisos_parser %}
+      <details>
+        <summary>Avisos da planilha ({{ relatorio.avisos_parser|length }})</summary>
+        <ul>{% for a in relatorio.avisos_parser %}<li>{{ a }}</li>{% endfor %}</ul>
+      </details>
+      {% endif %}
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+</div>
+
+<script>
+  (function () {
+    const form = document.getElementById('formSync');
+    const input = document.getElementById('arquivo');
+    const btn = document.getElementById('btnSync');
+
+    input.addEventListener('change', function () {
+      const nome = (input.files[0] && input.files[0].name.toLowerCase()) || '';
+      if (nome && !(nome.endsWith('.xls') || nome.endsWith('.xlsx'))) {
+        alert('Envie um arquivo .xls ou .xlsx.');
+        input.value = '';
+      }
+    });
+
+    form.addEventListener('submit', function (e) {
+      const destinos = form.querySelectorAll('input[name="sync_db"]:checked, input[name="sync_nibo"]:checked, input[name="sync_asaas"]:checked');
+      if (!destinos.length) {
+        e.preventDefault();
+        alert('Selecione ao menos um sistema de destino.');
+        return;
+      }
+      if (!document.getElementById('dry_run').checked &&
+          !confirm('Modo Simulação desmarcado: os clientes serão gravados no banco e criados nas APIs. Continuar?')) {
+        e.preventDefault();
+        return;
+      }
+      btn.disabled = true;
+      btn.querySelector('span').textContent = 'Processando...';
+    });
+  })();
+</script>
+{% endblock %}

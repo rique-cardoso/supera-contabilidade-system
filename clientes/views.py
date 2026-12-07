@@ -1,9 +1,19 @@
-import re
-from django.shortcuts import get_object_or_404
-from django.http import JsonResponse
-from django.views.decorators.http import require_http_methods
-from django.contrib.auth.decorators import login_required
+import csv
 import json
+import re
+
+from django.contrib import messages
+from django.contrib.auth.decorators import login_required
+from django.core.exceptions import ImproperlyConfigured
+from django.http import HttpResponse, JsonResponse
+from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.views.decorators.http import require_http_methods
+
+from services.asaas_client import AsaasError
+from services.nibo_client import NiboError
+from services.sync_orchestrator import SyncOrchestrator
+
 from .models import Cliente, Empresa
 
 @login_required
@@ -152,3 +162,169 @@ def salvar_empresa(request, empresa_id=None):
         return JsonResponse({'id': empresa.id, 'mensagem': 'Empresa salva com sucesso'})
     except Exception as e:
         return JsonResponse({'erro': str(e)}, status=400)
+
+# ---------------------------------------------------------------------------
+# Sincronização de clientes (planilha Domínio -> Supera / Nibo / Asaas)
+# ---------------------------------------------------------------------------
+
+SYNC_EXTENSOES = ('.xls', '.xlsx')
+SYNC_TAMANHO_MAX = 10 * 1024 * 1024  # 10 MB
+SYNC_SESSION_KEY = 'sync_clientes_relatorio'
+
+SYNC_STATUS_LABELS = {
+    'criado': 'Criado',
+    'criaria': 'Será criado',
+    'existente': 'Já existe',
+    'ignorado': 'Ignorado',
+    'erro': 'Erro',
+    'desativado': '—',
+}
+
+
+def _sync_linhas(relatorio):
+    """Converte o relatório (dict) em linhas prontas para a tabela/CSV, com alertas."""
+    linhas = []
+    for c in relatorio['clientes']:
+        alertas = []
+        if c['nibo'] == 'ignorado':
+            alertas.append('Inativo no Nibo')
+        if c['doc_type'] == 'OUTRO':
+            alertas.append('Documento inválido')
+        if 'erro' in (c['db'], c['nibo'], c['asaas']):
+            alertas.append('Erro')
+        linhas.append({
+            **c,
+            'db_label': SYNC_STATUS_LABELS.get(c['db'], c['db']),
+            'nibo_label': SYNC_STATUS_LABELS.get(c['nibo'], c['nibo']),
+            'asaas_label': SYNC_STATUS_LABELS.get(c['asaas'], c['asaas']),
+            'alertas': alertas,
+        })
+    return linhas
+
+
+def _sync_cards(relatorio, linhas):
+    destinos = [
+        ('db', 'Supera', relatorio['sync_db']),
+        ('nibo', 'Nibo', relatorio['sync_nibo']),
+        ('asaas', 'Asaas', relatorio['sync_asaas']),
+    ]
+    acao_criacao = 'criaria' if relatorio['dry_run'] else 'criado'
+    cards = []
+    for chave, nome, ativo in destinos:
+        if not ativo:
+            continue
+        contagem = relatorio['summary'].get(chave, {})
+        cards.append({
+            'nome': nome,
+            'criados': contagem.get(acao_criacao, 0),
+            'existentes': contagem.get('existente', 0),
+            'ignorados': contagem.get('ignorado', 0),
+            'erros': contagem.get('erro', 0),
+        })
+    return {
+        'destinos': cards,
+        'total_registros': relatorio['total_registros'],
+        'processados': len(relatorio['clientes']),
+        'inativos_nibo': sum(1 for l in linhas if 'Inativo no Nibo' in l['alertas']),
+        'docs_invalidos': sum(1 for l in linhas if 'Documento inválido' in l['alertas']),
+        'erros': len(relatorio['erros']),
+    }
+
+
+@login_required
+@require_http_methods(["GET", "POST"])
+def sincronizar_clientes(request):
+    form = {'sync_db': True, 'sync_nibo': True, 'sync_asaas': True, 'dry_run': True}
+    relatorio = None
+
+    if request.method == 'POST':
+        form = {
+            'sync_db': 'sync_db' in request.POST,
+            'sync_nibo': 'sync_nibo' in request.POST,
+            'sync_asaas': 'sync_asaas' in request.POST,
+            'dry_run': 'dry_run' in request.POST,
+        }
+        arquivo = request.FILES.get('arquivo')
+        erro = None
+        if not arquivo:
+            erro = 'Selecione uma planilha .xls ou .xlsx.'
+        elif not arquivo.name.lower().endswith(SYNC_EXTENSOES):
+            erro = f'Extensão inválida em "{arquivo.name}". Envie um arquivo .xls ou .xlsx.'
+        elif arquivo.size > SYNC_TAMANHO_MAX:
+            erro = 'Arquivo maior que 10 MB.'
+        elif not (form['sync_db'] or form['sync_nibo'] or form['sync_asaas']):
+            erro = 'Selecione ao menos um sistema de destino.'
+
+        if erro is None:
+            try:
+                orchestrator = SyncOrchestrator(
+                    sync_db=form['sync_db'],
+                    sync_nibo=form['sync_nibo'],
+                    sync_asaas=form['sync_asaas'],
+                    dry_run=form['dry_run'],
+                )
+                relatorio = orchestrator.run(arquivo, filename=arquivo.name).to_dict()
+                relatorio['arquivo'] = arquivo.name
+            except (ValueError, ImportError, ImproperlyConfigured, NiboError, AsaasError) as exc:
+                erro = str(exc)
+
+        if erro:
+            messages.error(request, erro)
+        else:
+            # Post/Redirect/Get: o relatório fica na sessão para exibição e exportação CSV.
+            request.session[SYNC_SESSION_KEY] = {'relatorio': relatorio, 'form': form}
+            if form['dry_run']:
+                messages.warning(request, 'Simulação concluída: nada foi gravado no banco nem enviado às APIs.')
+            else:
+                messages.success(request, 'Sincronização concluída.')
+            return redirect('sincronizar_clientes')
+    else:
+        salvo = request.session.get(SYNC_SESSION_KEY)
+        if salvo:
+            relatorio = salvo['relatorio']
+            # Mantém os destinos escolhidos, mas a simulação volta sempre marcada por segurança.
+            form = {**salvo['form'], 'dry_run': True}
+
+    contexto = {'form': form, 'relatorio': relatorio}
+    if relatorio:
+        linhas = _sync_linhas(relatorio)
+        contexto.update(linhas=linhas, cards=_sync_cards(relatorio, linhas))
+    return render(request, 'sincronizar_clientes.html', contexto)
+
+
+@login_required
+@require_http_methods(["GET"])
+def exportar_sincronizacao_csv(request):
+    salvo = request.session.get(SYNC_SESSION_KEY)
+    if not salvo:
+        messages.error(request, 'Nenhum relatório de sincronização para exportar.')
+        return redirect('sincronizar_clientes')
+    relatorio = salvo['relatorio']
+
+    nome = f"sincronizacao_clientes_{timezone.localtime():%Y%m%d_%H%M}.csv"
+    response = HttpResponse(content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = f'attachment; filename="{nome}"'
+    response.write('﻿')  # BOM para o Excel reconhecer UTF-8
+
+    writer = csv.writer(response, delimiter=';')
+    writer.writerow([
+        'Código', 'Nome', 'Documento', 'Tipo', 'Supera', 'Nibo', 'Asaas',
+        'Nibo ID', 'Asaas ID', 'Alertas', 'Mensagens',
+    ])
+    for l in _sync_linhas(relatorio):
+        writer.writerow([
+            l['code'], l['name'], l['doc'], l['doc_type'],
+            l['db_label'], l['nibo_label'], l['asaas_label'],
+            l['nibo_id'] or '', l['asaas_id'] or '',
+            ' | '.join(l['alertas']), ' | '.join(l['messages']),
+        ])
+    writer.writerow([])
+    writer.writerow(['Arquivo', relatorio.get('arquivo', '')])
+    writer.writerow(['Modo', 'Simulação (dry-run)' if relatorio['dry_run'] else 'Execução real'])
+    for a in relatorio['avisos_parser']:
+        writer.writerow(['Aviso do parser', a])
+    for a in relatorio['avisos']:
+        writer.writerow(['Aviso', a])
+    for e in relatorio['erros']:
+        writer.writerow(['Erro', e])
+    return response
