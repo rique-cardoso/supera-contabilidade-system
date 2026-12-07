@@ -1,0 +1,208 @@
+from unittest import mock
+
+from django.test import TestCase
+
+from clientes.models import Cliente
+from services.asaas_client import AsaasClient, AsaasError
+from services.nibo_client import NiboClient
+from services.sync_orchestrator import CRIADO, CRIARIA, DESATIVADO, ERRO, EXISTENTE, IGNORADO, SyncOrchestrator
+
+
+def _rec(code, name, doc, doc_type=None, **extra):
+    doc_type = doc_type or {14: "CNPJ", 11: "CPF"}.get(len(doc), "OUTRO")
+    return {"code": code, "name": name, "doc": doc, "doc_type": doc_type,
+            "email": "", "additional_emails": "", "phone": None, **extra}
+
+
+REGISTROS = [
+    _rec("1", "Ativa no Nibo", "11222333000181"),
+    _rec("2", "Inativa no Nibo", "22333444000181"),
+    _rec("3", "Pessoa Nova", "12345678909", email="p@x.com", phone="11999998888"),
+    _rec("4", "Doc Estranho", "12345"),
+]
+
+
+class FakeNibo:
+    """Nibo em memória: o create grava no 'servidor' para testar idempotência."""
+
+    def __init__(self, existentes=None):
+        self.server = dict(existentes or {})
+        self.create_customer = mock.Mock(side_effect=self._create)
+        self.fetch_all_customers = mock.Mock(side_effect=lambda: {k: dict(v) for k, v in self.server.items()})
+
+    def _create(self, record, dry_run=True):
+        payload = NiboClient.build_customer_payload(record)
+        if dry_run:
+            return payload
+        novo = {"id": f"nibo-{record['code']}", "is_inactive": False}
+        self.server[record["doc"]] = novo
+        return {**novo, **payload}
+
+
+class FakeAsaas:
+    def __init__(self, existentes=None):
+        self.server = dict(existentes or {})
+        self.create_customer = mock.Mock(side_effect=self._create)
+        self.fetch_all_customers = mock.Mock(side_effect=lambda: {k: dict(v) for k, v in self.server.items()})
+
+    def _create(self, record, dry_run=True):
+        payload = AsaasClient.build_customer_payload(record)
+        if dry_run:
+            return payload
+        novo = {"id": f"cus_{record['code']}", **payload}
+        self.server[record["doc"]] = novo
+        return novo
+
+
+class SyncOrchestratorTests(TestCase):
+    def setUp(self):
+        self.nibo = FakeNibo({
+            "11222333000181": {"id": "nibo-ativo", "is_inactive": False},
+            "22333444000181": {"id": "nibo-inativo", "is_inactive": True},
+        })
+        self.asaas = FakeAsaas({"11222333000181": {"id": "cus_existente"}})
+        patcher = mock.patch(
+            "services.sync_orchestrator.parse_dominio_file", side_effect=lambda *a, **k: ([dict(r) for r in REGISTROS], [])
+        )
+        self.parse = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_sync(self, dry_run, **flags):
+        orchestrator = SyncOrchestrator(dry_run=dry_run, nibo_client=self.nibo, asaas_client=self.asaas, **flags)
+        report = orchestrator.run(b"planilha")
+        return report, {c.code: c for c in report.clientes}
+
+    # dry_run --------------------------------------------------------------
+
+    def test_dry_run_nao_grava_nem_cria(self):
+        report, por_codigo = self.run_sync(dry_run=True)
+
+        self.assertEqual(Cliente.objects.count(), 0)
+        self.assertTrue(all(c.kwargs["dry_run"] is True for c in self.nibo.create_customer.call_args_list))
+        self.assertTrue(all(c.kwargs["dry_run"] is True for c in self.asaas.create_customer.call_args_list))
+        self.assertEqual(set(self.nibo.server), {"11222333000181", "22333444000181"})
+        self.assertEqual(set(self.asaas.server), {"11222333000181"})
+
+        self.assertEqual([por_codigo[c].db for c in "1234"], [CRIARIA] * 4)
+        self.assertEqual([por_codigo[c].nibo for c in "1234"], [EXISTENTE, IGNORADO, CRIARIA, CRIARIA])
+        self.assertEqual([por_codigo[c].asaas for c in "1234"], [EXISTENTE, CRIARIA, CRIARIA, IGNORADO])
+        self.assertEqual(report.summary["nibo"][CRIARIA], 2)
+
+    def test_dry_run_nao_altera_cliente_existente(self):
+        Cliente.objects.create(nome_responsavel="Já cadastrado", telefone="", email="", cpf="11222333000181")
+
+        _, por_codigo = self.run_sync(dry_run=True)
+
+        cliente = Cliente.objects.get(cpf="11222333000181")
+        self.assertIsNone(cliente.nibo_id)
+        self.assertIsNone(cliente.asaas_id)
+        self.assertEqual(por_codigo["1"].db, EXISTENTE)
+        self.assertIn("atualizaria nibo_id=nibo-ativo", por_codigo["1"].messages)
+        self.assertEqual(Cliente.objects.count(), 1)
+
+    # Execução real --------------------------------------------------------
+
+    def test_execucao_grava_clientes_e_ids(self):
+        report, por_codigo = self.run_sync(dry_run=False)
+
+        ids = dict(Cliente.objects.values_list("cpf", "nibo_id"))
+        self.assertEqual(ids, {
+            "11222333000181": "nibo-ativo",
+            "22333444000181": "nibo-inativo",
+            "12345678909": "nibo-3",
+            "12345": "nibo-4",
+        })
+        asaas_ids = dict(Cliente.objects.values_list("cpf", "asaas_id"))
+        self.assertEqual(asaas_ids["11222333000181"], "cus_existente")
+        self.assertEqual(asaas_ids["12345678909"], "cus_3")
+        self.assertIsNone(asaas_ids["12345"])
+
+        pessoa = Cliente.objects.get(cpf="12345678909")
+        self.assertEqual((pessoa.nome_responsavel, pessoa.email, pessoa.telefone),
+                         ("Pessoa Nova", "p@x.com", "11999998888"))
+
+        self.assertTrue(any("inativo no Nibo" in a for a in report.avisos))
+        self.assertTrue(any("não é CPF/CNPJ" in a for a in report.avisos))
+        self.assertEqual(report.erros, [])
+
+    def test_idempotencia_segunda_execucao_nao_duplica(self):
+        self.run_sync(dry_run=False)
+        self.nibo.create_customer.reset_mock()
+        self.asaas.create_customer.reset_mock()
+        snapshot = list(Cliente.objects.order_by("cpf").values("cpf", "nibo_id", "asaas_id"))
+
+        report, por_codigo = self.run_sync(dry_run=False)
+
+        self.nibo.create_customer.assert_not_called()
+        self.asaas.create_customer.assert_not_called()
+        self.assertEqual(list(Cliente.objects.order_by("cpf").values("cpf", "nibo_id", "asaas_id")), snapshot)
+        self.assertEqual([por_codigo[c].db for c in "1234"], [EXISTENTE] * 4)
+        self.assertEqual([por_codigo[c].nibo for c in "1234"], [EXISTENTE, IGNORADO, EXISTENTE, EXISTENTE])
+        self.assertEqual([por_codigo[c].asaas for c in "1234"], [EXISTENTE, EXISTENTE, EXISTENTE, IGNORADO])
+        self.assertEqual(report.summary["db"][CRIADO], 0)
+
+    def test_idempotencia_vincula_ids_quando_banco_foi_perdido(self):
+        """Clientes já criados nas APIs mas ausentes no banco são vinculados, não recriados."""
+        self.run_sync(dry_run=False)
+        Cliente.objects.all().delete()
+        self.nibo.create_customer.reset_mock()
+        self.asaas.create_customer.reset_mock()
+
+        self.run_sync(dry_run=False)
+
+        self.nibo.create_customer.assert_not_called()
+        self.asaas.create_customer.assert_not_called()
+        self.assertEqual(Cliente.objects.get(cpf="12345678909").nibo_id, "nibo-3")
+        self.assertEqual(Cliente.objects.get(cpf="12345678909").asaas_id, "cus_3")
+
+    # Mapas e destinos -----------------------------------------------------
+
+    def test_mapas_carregados_uma_unica_vez(self):
+        self.run_sync(dry_run=False)
+
+        self.nibo.fetch_all_customers.assert_called_once()
+        self.asaas.fetch_all_customers.assert_called_once()
+
+    def test_destinos_desativados_nao_sao_consultados(self):
+        _, por_codigo = self.run_sync(dry_run=False, sync_nibo=False, sync_asaas=False)
+
+        self.nibo.fetch_all_customers.assert_not_called()
+        self.asaas.fetch_all_customers.assert_not_called()
+        self.assertEqual(Cliente.objects.count(), 4)
+        self.assertEqual({c.nibo for c in por_codigo.values()}, {DESATIVADO})
+
+    def test_sem_banco_nao_grava_cliente(self):
+        _, por_codigo = self.run_sync(dry_run=False, sync_db=False)
+
+        self.assertEqual(Cliente.objects.count(), 0)
+        self.assertEqual(por_codigo["3"].nibo, CRIADO)
+        self.assertEqual(por_codigo["3"].nibo_id, "nibo-3")
+
+    def test_erro_em_um_cliente_nao_interrompe_os_demais(self):
+        original = self.asaas.create_customer.side_effect
+
+        def falha_no_3(record, dry_run=True):
+            if record["code"] == "3":
+                raise AsaasError("HTTP 400: CPF inválido", status_code=400)
+            return original(record, dry_run=dry_run)
+
+        self.asaas.create_customer.side_effect = falha_no_3
+
+        with self.assertLogs("services.sync_orchestrator", "WARNING"):
+            report, por_codigo = self.run_sync(dry_run=False)
+
+        self.assertEqual(por_codigo["3"].asaas, ERRO)
+        self.assertEqual(por_codigo["2"].asaas, CRIADO)
+        self.assertEqual(por_codigo["3"].nibo, CRIADO)
+        self.assertEqual(len(report.erros), 1)
+        self.assertIsNone(Cliente.objects.get(cpf="12345678909").asaas_id)
+
+    def test_registro_sem_documento_e_ignorado(self):
+        self.parse.side_effect = lambda *a, **k: ([_rec("9", "Sem Doc", "", doc_type="OUTRO")], [])
+
+        report, _ = self.run_sync(dry_run=False)
+
+        self.assertEqual(report.clientes, [])
+        self.assertEqual(Cliente.objects.count(), 0)
+        self.nibo.create_customer.assert_not_called()
+        self.assertTrue(any("sem documento" in a for a in report.avisos))
