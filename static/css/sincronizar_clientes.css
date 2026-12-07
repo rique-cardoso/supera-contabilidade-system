@@ -197,3 +197,25 @@
 
 .sync-card__inativo strong { color: var(--st-vencendo); }
 .sync-card__invalido strong { color: var(--st-vencido); }
+
+/* Trava de lotes grandes: nota discreta na introdução e banner quando o limite é excedido */
+.sync-intro__limite { margin-top: 10px; }
+.sync-banner-limite {
+    display: flex;
+    gap: 14px;
+    align-items: flex-start;
+    margin-bottom: 16px;
+    padding: 16px 20px;
+    border-radius: 12px;
+    border-left: 6px solid var(--st-vencendo);
+    color: var(--st-vencendo);
+    background: var(--st-vencendo-background);
+    line-height: 1.5;
+}
+.sync-banner-limite > i { font-size: 1.4rem; margin-top: 2px; }
+.sync-banner-limite p { margin: 4px 0 0; }
+.sync-banner-limite--bloqueado {
+    border-left-color: var(--st-vencido);
+    color: var(--st-vencido);
+    background: var(--st-vencido-background);
+}

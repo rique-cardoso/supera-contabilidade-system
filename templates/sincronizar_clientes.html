@@ -4,7 +4,7 @@
 {% block title %}Sincronizar Clientes | Supera{% endblock %}
 
 {% block extra_css %}
-    <link rel="stylesheet" href="{% static 'css/sincronizar_clientes.css' %}?v=2"/>
+    <link rel="stylesheet" href="{% static 'css/sincronizar_clientes.css' %}?v=3"/>
 {% endblock %}
 
 {% block content %}
@@ -30,7 +30,23 @@
       <li>Marque os sistemas que devem receber os clientes.</li>
       <li>Rode primeiro em <strong>Modo Simulação</strong>, confira o relatório e só então desmarque para gravar.</li>
     </ol>
+    <p class="sync-ajuda sync-intro__limite">
+      <i class="fa-solid fa-circle-info"></i>
+      Pela web, cada execução pode criar no máximo {{ limite_criacoes }} cadastros novos no Nibo e
+      {{ limite_criacoes }} no Asaas. Lotes maiores devem ser executados pelo suporte via linha de comando no servidor.
+    </p>
   </section>
+
+  {% if bloqueio %}
+  <div class="sync-banner-limite sync-banner-limite--bloqueado" role="alert">
+    <i class="fa-solid fa-hand"></i>
+    <div>
+      <strong>Sincronização bloqueada &mdash; limite de {{ limite_criacoes }} cadastros novos excedido</strong>
+      <p>{{ bloqueio.limite_mensagem }}</p>
+      {% if bloqueio.arquivo %}<small>Arquivo: {{ bloqueio.arquivo }}</small>{% endif %}
+    </div>
+  </div>
+  {% endif %}
 
   <form method="post" enctype="multipart/form-data" class="sync-form" id="formSync">
     {% csrf_token %}
@@ -84,6 +100,16 @@
         <i class="fa-solid fa-file-csv"></i> Exportar CSV
       </a>
     </div>
+
+    {% if relatorio.limite_excedido %}
+    <div class="sync-banner-limite" role="alert">
+      <i class="fa-solid fa-triangle-exclamation"></i>
+      <div>
+        <strong>Limite de {{ relatorio.max_external_creates }} cadastros novos na interface web excedido</strong>
+        <p>{{ relatorio.limite_mensagem }}</p>
+      </div>
+    </div>
+    {% endif %}
 
     <div class="sync-cards">
       <div class="sync-card">

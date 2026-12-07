@@ -27,6 +27,14 @@ Fluxo por execução:
      - Asaas: existe -> ignora e salva asaas_id; doc fora de 11/14 dígitos -> ignora + aviso;
        senão -> cria e salva asaas_id.
 
+Trava de lotes grandes (max_external_creates):
+  Depois de carregar os mapas e antes de gravar qualquer coisa, conta quantos
+  clientes novos seriam criados no Nibo e no Asaas (sem contar existentes,
+  inativos no Nibo e documentos que não são CPF/CNPJ). Se algum destino passar
+  do limite: em dry_run o relatório sai normal com limite_excedido=True e uma
+  mensagem de alerta; em execução real nada é gravado (bloqueado=True).
+  O padrão None (usado pelo comando sync_clientes) não limita.
+
 Erros de um cliente (validação ou API) são registrados no relatório e não
 interrompem o processamento dos demais.
 """
@@ -122,6 +130,13 @@ class SyncReport:
     avisos_parser: list[str] = field(default_factory=list)
     avisos: list[str] = field(default_factory=list)
     erros: list[str] = field(default_factory=list)
+    # Trava de lotes grandes (ver max_external_creates no SyncOrchestrator)
+    max_external_creates: int | None = None
+    novos_nibo: int = 0
+    novos_asaas: int = 0
+    limite_excedido: bool = False
+    bloqueado: bool = False
+    limite_mensagem: str = ""
 
     def count(self, destino: str, acao: str) -> int:
         return sum(1 for c in self.clientes if getattr(c, destino) == acao)
@@ -150,11 +165,13 @@ class SyncOrchestrator:
         dry_run: bool = True,
         nibo_client: NiboClient | None = None,
         asaas_client: AsaasClient | None = None,
+        max_external_creates: int | None = None,
     ):
         self.sync_db = sync_db
         self.sync_nibo = sync_nibo
         self.sync_asaas = sync_asaas
         self.dry_run = dry_run
+        self.max_external_creates = max_external_creates
         self.nibo = nibo_client or (NiboClient() if sync_nibo else None)
         self.asaas = asaas_client or (AsaasClient() if sync_asaas else None)
         self.nibo_map: dict[str, dict] = {}
@@ -163,6 +180,7 @@ class SyncOrchestrator:
         self.empresas_por_doc: dict[str, Empresa] = {}
         self._empresas_incompletas = 0
         self.report = SyncReport(dry_run=dry_run, sync_db=sync_db, sync_nibo=sync_nibo, sync_asaas=sync_asaas)
+        self.report.max_external_creates = max_external_creates
 
     # ------------------------------------------------------------------
     # Execução
@@ -183,6 +201,10 @@ class SyncOrchestrator:
             self.asaas_map = self.asaas.fetch_all_customers()
             logger.info("Asaas: %d clientes carregados", len(self.asaas_map))
 
+        # Trava de lotes grandes: decidida antes de qualquer gravação em qualquer destino.
+        if self._check_external_limit(registros):
+            return self.report
+
         if self.sync_db:
             self._load_supera_index()
 
@@ -198,6 +220,43 @@ class SyncOrchestrator:
             self._warn(f"{self._empresas_incompletas} empresa(s) criada(s) na base Supera sem responsável "
                        "(Cliente) e sem CNAE: a planilha do Domínio não traz esses dados")
         return self.report
+
+    def _check_external_limit(self, registros: list[dict]) -> bool:
+        """
+        Conta os clientes novos no Nibo/Asaas e aplica max_external_creates.
+
+        Retorna True quando a execução deve ser interrompida (limite excedido fora do dry_run).
+        """
+        docs = {r["doc"] for r in registros if r.get("doc") and _doc_type(r["doc"]) != "OUTRO"}
+        if self.sync_nibo:
+            # Presente no mapa = já existe (ativo ou inativo): não conta.
+            self.report.novos_nibo = sum(1 for d in docs if d not in self.nibo_map)
+        if self.sync_asaas:
+            self.report.novos_asaas = sum(1 for d in docs if d not in self.asaas_map)
+
+        limite = self.max_external_creates
+        if limite is None or max(self.report.novos_nibo, self.report.novos_asaas) <= limite:
+            return False
+
+        self.report.limite_excedido = True
+        excesso = (f"{self.report.novos_nibo} cadastro(s) novo(s) no Nibo e {self.report.novos_asaas} "
+                   f"no Asaas, acima do limite de {limite} cadastros novos por destino na interface web")
+        if self.dry_run:
+            self.report.limite_mensagem = (
+                f"Esta planilha geraria {excesso}. A execução real pela web será bloqueada: "
+                "ela deve ser executada via linha de comando no servidor (comando sync_clientes)."
+            )
+            logger.warning(self.report.limite_mensagem)
+            return False
+
+        self.report.bloqueado = True
+        self.report.limite_mensagem = (
+            f"Sincronização bloqueada: esta planilha geraria {excesso}. Nada foi gravado na base "
+            "Supera, no Nibo nem no Asaas. Para lotes grandes, solicite ao suporte a execução "
+            "via linha de comando no servidor (comando sync_clientes)."
+        )
+        logger.warning(self.report.limite_mensagem)
+        return True
 
     def _process(self, record: dict) -> None:
         result = ClienteResult(

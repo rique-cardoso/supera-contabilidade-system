@@ -171,6 +171,8 @@ def salvar_empresa(request, empresa_id=None):
 SYNC_EXTENSOES = ('.xls', '.xlsx')
 SYNC_TAMANHO_MAX = 10 * 1024 * 1024  # 10 MB
 SYNC_SESSION_KEY = 'sync_clientes_relatorio'
+# Trava de lotes grandes: acima disso por destino (Nibo/Asaas), a execução real só via CLI.
+SYNC_MAX_CRIACOES_EXTERNAS = 120
 
 SYNC_STATUS_LABELS = {
     'criado': 'Criado',
@@ -273,11 +275,22 @@ def sincronizar_clientes(request):
                     sync_nibo=form['sync_nibo'],
                     sync_asaas=form['sync_asaas'],
                     dry_run=form['dry_run'],
+                    max_external_creates=SYNC_MAX_CRIACOES_EXTERNAS,
                 )
                 relatorio = orchestrator.run(arquivo, filename=arquivo.name).to_dict()
                 relatorio['arquivo'] = arquivo.name
             except (ValueError, ImportError, ImproperlyConfigured, NiboError, AsaasError) as exc:
                 erro = str(exc)
+
+        if erro is None and relatorio.get('bloqueado'):
+            # Nada foi gravado: mostra o banner de bloqueio sem substituir o último relatório salvo.
+            contexto = {
+                'form': {**form, 'dry_run': True},
+                'relatorio': None,
+                'bloqueio': relatorio,
+                'limite_criacoes': SYNC_MAX_CRIACOES_EXTERNAS,
+            }
+            return render(request, 'sincronizar_clientes.html', contexto)
 
         if erro:
             messages.error(request, erro)
@@ -296,7 +309,7 @@ def sincronizar_clientes(request):
             # Mantém os destinos escolhidos, mas a simulação volta sempre marcada por segurança.
             form = {**salvo['form'], 'dry_run': True}
 
-    contexto = {'form': form, 'relatorio': relatorio}
+    contexto = {'form': form, 'relatorio': relatorio, 'limite_criacoes': SYNC_MAX_CRIACOES_EXTERNAS}
     if relatorio:
         linhas = _sync_linhas(relatorio)
         contexto.update(linhas=linhas, cards=_sync_cards(relatorio, linhas))

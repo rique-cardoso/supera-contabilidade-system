@@ -270,3 +270,114 @@ class SyncOrchestratorTests(TestCase):
         self.assertEqual(set(data["summary"]), {"db", "nibo", "asaas"})
         self.assertEqual(data["summary"]["db"], {CRIADO: 0, CRIARIA: 3, EXISTENTE: 0, IGNORADO: 1, ERRO: 0})
         self.assertIn("db_model", data["clientes"][0])
+
+
+class LimiteCriacoesExternasTests(TestCase):
+    """Trava de lotes grandes (max_external_creates) usada pela interface web."""
+
+    def setUp(self):
+        # 5 CPFs novos + 1 já existente nos dois destinos + 1 inativo no Nibo + 1 doc inválido.
+        self.registros = [_rec(str(i), f"Pessoa {i}", f"{10000000000 + i}") for i in range(5)]
+        self.registros += [
+            _rec("ex", "Existente", "11222333000181"),
+            _rec("in", "Inativo Nibo", "22333444000181"),
+            _rec("ou", "Doc Estranho", "12345"),
+        ]
+        self.nibo = FakeNibo({
+            "11222333000181": {"id": "nibo-ativo", "is_inactive": False},
+            "22333444000181": {"id": "nibo-inativo", "is_inactive": True},
+        })
+        self.asaas = FakeAsaas({
+            "11222333000181": {"id": "cus_existente"},
+            "22333444000181": {"id": "cus_inativo"},
+        })
+        patcher = mock.patch(
+            "services.sync_orchestrator.parse_dominio_file",
+            side_effect=lambda *a, **k: ([dict(r) for r in self.registros], []),
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def run_sync(self, dry_run, limite):
+        orchestrator = SyncOrchestrator(dry_run=dry_run, nibo_client=self.nibo, asaas_client=self.asaas,
+                                        max_external_creates=limite)
+        return orchestrator.run(b"planilha")
+
+    def test_contagem_ignora_existentes_inativos_e_docs_invalidos(self):
+        report = self.run_sync(dry_run=True, limite=5)
+
+        self.assertEqual((report.novos_nibo, report.novos_asaas), (5, 5))
+        self.assertFalse(report.limite_excedido)
+        self.assertFalse(report.bloqueado)
+        self.assertEqual(report.limite_mensagem, "")
+
+    def test_execucao_real_acima_do_limite_bloqueia_sem_gravar_nada(self):
+        with self.assertLogs("services.sync_orchestrator", "WARNING"):
+            report = self.run_sync(dry_run=False, limite=4)
+
+        self.assertTrue(report.limite_excedido)
+        self.assertTrue(report.bloqueado)
+        self.assertIn("bloqueada", report.limite_mensagem)
+        self.assertIn("suporte", report.limite_mensagem)
+        self.assertIn("linha de comando", report.limite_mensagem)
+        self.assertEqual(report.clientes, [])
+        self.nibo.create_customer.assert_not_called()
+        self.asaas.create_customer.assert_not_called()
+        self.assertEqual(len(self.nibo.server), 2)
+        self.assertEqual(len(self.asaas.server), 2)
+        self.assertEqual(Cliente.objects.count(), 0)
+        self.assertEqual(Empresa.objects.count(), 0)
+        self.assertTrue(report.to_dict()["bloqueado"])
+
+    def test_bloqueio_tambem_vale_quando_so_um_destino_excede(self):
+        self.asaas.server.update({r["doc"]: {"id": f"cus_{r['code']}"} for r in self.registros[:5]})
+
+        with self.assertLogs("services.sync_orchestrator", "WARNING"):
+            report = self.run_sync(dry_run=False, limite=4)
+
+        self.assertEqual((report.novos_nibo, report.novos_asaas), (5, 0))
+        self.assertTrue(report.bloqueado)
+        self.nibo.create_customer.assert_not_called()
+
+    def test_execucao_real_bloqueada_nao_vincula_ids_em_existentes(self):
+        Empresa.objects.create(nome_empresa="Já cadastrada", cnpj="11.222.333/0001-81", cnae="")
+
+        with self.assertLogs("services.sync_orchestrator", "WARNING"):
+            self.run_sync(dry_run=False, limite=4)
+
+        empresa = Empresa.objects.get()
+        self.assertIsNone(empresa.nibo_id)
+        self.assertIsNone(empresa.asaas_id)
+
+    def test_dry_run_acima_do_limite_gera_relatorio_com_alerta(self):
+        with self.assertLogs("services.sync_orchestrator", "WARNING"):
+            report = self.run_sync(dry_run=True, limite=4)
+
+        self.assertTrue(report.limite_excedido)
+        self.assertFalse(report.bloqueado)
+        self.assertIn("limite de 4 cadastros novos", report.limite_mensagem)
+        self.assertIn("linha de comando no servidor", report.limite_mensagem)
+        self.assertEqual(len(report.clientes), 8)
+        self.assertEqual(report.summary["nibo"][CRIARIA], 6)  # inclui o doc inválido, que o Nibo aceita
+        self.assertEqual(report.summary["asaas"][CRIARIA], 5)
+        self.assertEqual(Cliente.objects.count(), 0)
+
+    def test_sem_limite_cli_libera_lote_grande(self):
+        report = self.run_sync(dry_run=False, limite=None)
+
+        self.assertFalse(report.limite_excedido)
+        self.assertFalse(report.bloqueado)
+        self.assertEqual(report.summary["nibo"][CRIADO], 6)
+        self.assertEqual(report.summary["asaas"][CRIADO], 5)
+        self.assertEqual(Cliente.objects.count(), 5)
+
+    def test_comando_cli_nao_passa_limite_ao_orquestrador(self):
+        from django.core.management import call_command
+
+        with mock.patch("clientes.management.commands.sync_clientes.SyncOrchestrator") as orchestrator:
+            orchestrator.return_value.run.return_value = SyncOrchestrator(
+                sync_nibo=False, sync_asaas=False).report
+            call_command("sync_clientes", "planilha.xlsx", "--executar", stdout=mock.MagicMock())
+
+        self.assertNotIn("max_external_creates", orchestrator.call_args.kwargs)
+        self.assertIsNone(SyncOrchestrator(sync_nibo=False, sync_asaas=False).max_external_creates)

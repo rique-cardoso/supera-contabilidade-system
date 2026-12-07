@@ -86,7 +86,8 @@ class SincronizarClientesViewTests(TestCase):
         response = self._post('CLIENTES.XLS', sync_db='on', sync_asaas='on', dry_run='on')
 
         self.assertRedirects(response, URL)
-        orchestrator.assert_called_once_with(sync_db=True, sync_nibo=False, sync_asaas=True, dry_run=True)
+        orchestrator.assert_called_once_with(
+            sync_db=True, sync_nibo=False, sync_asaas=True, dry_run=True, max_external_creates=120)
 
     @mock.patch('clientes.views.SyncOrchestrator')
     def test_sem_checkbox_de_simulacao_executa_de_verdade(self, orchestrator):
@@ -155,3 +156,45 @@ class SincronizarClientesViewTests(TestCase):
 
         self.assertContains(response, f'href="{URL_CSV}"')
         self.assertContains(response, 'Exportar CSV')
+
+    # Trava de lotes grandes -----------------------------------------------------
+
+    def test_nota_discreta_sobre_limite_de_120(self):
+        response = self.client.get(URL)
+
+        self.assertContains(response, 'sync-intro__limite')
+        self.assertContains(response, 'no máximo 120 cadastros novos')
+        self.assertNotContains(response, 'sync-banner-limite')
+
+    @mock.patch('clientes.views.SyncOrchestrator')
+    def test_execucao_real_bloqueada_exibe_banner_e_nao_salva_relatorio(self, orchestrator):
+        report = SyncReport(dry_run=False, sync_db=True, sync_nibo=True, sync_asaas=True,
+                            max_external_creates=120, novos_nibo=150, novos_asaas=10,
+                            limite_excedido=True, bloqueado=True,
+                            limite_mensagem='Sincronização bloqueada: solicite ao suporte.')
+        orchestrator.return_value.run.return_value = report
+
+        response = self._post(sync_db='on', sync_nibo='on', sync_asaas='on')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, 'sync-banner-limite--bloqueado')
+        self.assertContains(response, 'Sincronização bloqueada: solicite ao suporte.')
+        self.assertNotIn('sync_clientes_relatorio', self.client.session)
+        self.assertTrue(response.context['form']['dry_run'])
+
+    @mock.patch('clientes.views.SyncOrchestrator')
+    def test_simulacao_acima_do_limite_exibe_banner_de_alerta(self, orchestrator):
+        report = _report()
+        report.max_external_creates = 120
+        report.limite_excedido = True
+        report.limite_mensagem = 'Deve ser executada via linha de comando no servidor.'
+        orchestrator.return_value.run.return_value = report
+
+        self._post(sync_db='on', sync_nibo='on', sync_asaas='on', dry_run='on')
+        response = self.client.get(URL)
+
+        self.assertContains(response, 'sync-banner-limite')
+        self.assertNotContains(response, 'sync-banner-limite--bloqueado')
+        self.assertContains(response, 'Limite de 120 cadastros novos na interface web excedido')
+        self.assertContains(response, 'Deve ser executada via linha de comando no servidor.')
+        self.assertContains(response, 'sync-tabela')
