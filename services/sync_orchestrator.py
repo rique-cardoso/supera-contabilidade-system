@@ -12,12 +12,19 @@ Fluxo por execução:
   1. Parseia a planilha (services.dominio_parser).
   2. Carrega uma única vez os mapas completos de clientes do Nibo e do Asaas
      (apenas dos destinos habilitados).
-  3. Para cada cliente único (por documento):
-     - Banco: get_or_create de Cliente pelo documento (em dry_run só consulta).
-       Se o documento já existe no Nibo/Asaas, vincula nibo_id/asaas_id.
+  3. Indexa uma única vez a base Supera por dígitos do documento
+     (Cliente.cpf e Empresa.cnpj, que o cadastro manual grava com máscara).
+  4. Para cada cliente único (por documento):
+     - Supera:
+         CPF  (11) -> Cliente (nome_responsavel, cpf mascarado, telefone, email)
+         CNPJ (14) -> Empresa (nome_empresa, cnpj mascarado, cnae="", cliente=None)
+                      + EnderecoEmpresa quando a planilha traz logradouro/CEP
+         OUTRO     -> ignorado com aviso
+       Existente: não duplica, só completa campos vazios. Se o documento já existe
+       no Nibo/Asaas, grava nibo_id/asaas_id no Cliente (CPF) ou na Empresa (CNPJ).
      - Nibo: existe ativo -> ignora; existe inativo -> ignora + aviso;
        não existe -> cria e salva nibo_id.
-     - Asaas: existe -> ignora e salva asaas_id; doc_type OUTRO -> ignora + aviso;
+     - Asaas: existe -> ignora e salva asaas_id; doc fora de 11/14 dígitos -> ignora + aviso;
        senão -> cria e salva asaas_id.
 
 Erros de um cliente (validação ou API) são registrados no relatório e não
@@ -28,12 +35,13 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Any, BinaryIO
 
-from django.db import IntegrityError
+from django.db import DatabaseError, IntegrityError, transaction
 
-from clientes.models import Cliente
+from clientes.models import Cliente, Empresa, EnderecoEmpresa
 from services.asaas_client import AsaasClient, AsaasError
 from services.dominio_parser import parse_dominio_file
 from services.nibo_client import NiboClient, NiboError
@@ -48,9 +56,43 @@ IGNORADO = "ignorado"
 ERRO = "erro"
 DESATIVADO = "desativado"      # destino não habilitado nesta execução
 
-_CPF_MAX_LENGTH = Cliente._meta.get_field("cpf").max_length
-_NOME_MAX_LENGTH = Cliente._meta.get_field("nome_responsavel").max_length
-_TELEFONE_MAX_LENGTH = Cliente._meta.get_field("telefone").max_length
+_NON_DIGITS = re.compile(r"\D+")
+
+
+def _only_digits(value: Any) -> str:
+    return _NON_DIGITS.sub("", str(value or ""))
+
+
+def _doc_type(doc: str) -> str:
+    return {11: "CPF", 14: "CNPJ"}.get(len(doc), "OUTRO")
+
+
+def format_cpf(doc: str) -> str:
+    """'12345678909' -> '123.456.789-09' (mesmo formato do cadastro manual)."""
+    return f"{doc[:3]}.{doc[3:6]}.{doc[6:9]}-{doc[9:]}"
+
+
+def format_cnpj(doc: str) -> str:
+    """'11222333000181' -> '11.222.333/0001-81' (mesmo formato do cadastro manual)."""
+    return f"{doc[:2]}.{doc[2:5]}.{doc[5:8]}/{doc[8:12]}-{doc[12:]}"
+
+
+def format_cep(value: Any) -> str:
+    cep = _only_digits(value)
+    return f"{cep[:5]}-{cep[5:]}" if len(cep) == 8 else cep
+
+
+def _fit(value: Any, model, field_name: str) -> str:
+    """Converte para str e corta no max_length do campo do model."""
+    text = str(value or "").strip()
+    return text[: model._meta.get_field(field_name).max_length]
+
+
+def _has_endereco(empresa: Empresa) -> bool:
+    try:
+        return empresa.endereco is not None
+    except EnderecoEmpresa.DoesNotExist:
+        return False
 
 
 @dataclass
@@ -59,6 +101,8 @@ class ClienteResult:
     doc: str
     doc_type: str
     name: str
+    db_model: str = ""             # "cliente" (CPF) ou "empresa" (CNPJ) na base Supera
+    db_id: int | None = None
     db: str = DESATIVADO
     nibo: str = DESATIVADO
     asaas: str = DESATIVADO
@@ -115,6 +159,9 @@ class SyncOrchestrator:
         self.asaas = asaas_client or (AsaasClient() if sync_asaas else None)
         self.nibo_map: dict[str, dict] = {}
         self.asaas_map: dict[str, dict] = {}
+        self.clientes_por_doc: dict[str, Cliente] = {}
+        self.empresas_por_doc: dict[str, Empresa] = {}
+        self._empresas_incompletas = 0
         self.report = SyncReport(dry_run=dry_run, sync_db=sync_db, sync_nibo=sync_nibo, sync_asaas=sync_asaas)
 
     # ------------------------------------------------------------------
@@ -136,6 +183,9 @@ class SyncOrchestrator:
             self.asaas_map = self.asaas.fetch_all_customers()
             logger.info("Asaas: %d clientes carregados", len(self.asaas_map))
 
+        if self.sync_db:
+            self._load_supera_index()
+
         # (3..5) Cliente a cliente.
         for record in registros:
             if not record.get("doc"):
@@ -144,6 +194,9 @@ class SyncOrchestrator:
                 continue
             self._process(record)
 
+        if self._empresas_incompletas:
+            self._warn(f"{self._empresas_incompletas} empresa(s) criada(s) na base Supera sem responsável "
+                       "(Cliente) e sem CNAE: a planilha do Domínio não traz esses dados")
         return self.report
 
     def _process(self, record: dict) -> None:
@@ -155,60 +208,159 @@ class SyncOrchestrator:
         )
         self.report.clientes.append(result)
 
-        cliente = self._step_db(record, result)
-        self._step_nibo(record, result, cliente)
-        self._step_asaas(record, result, cliente)
+        obj = self._step_db(record, result)
+        self._step_nibo(record, result, obj)
+        self._step_asaas(record, result, obj)
 
     # ------------------------------------------------------------------
-    # (3) Banco
+    # (3) Base Supera: CPF -> Cliente | CNPJ -> Empresa (+ EnderecoEmpresa)
     # ------------------------------------------------------------------
 
-    def _step_db(self, record: dict, result: ClienteResult) -> Cliente | None:
+    def _load_supera_index(self) -> None:
+        """
+        Indexa Cliente.cpf e Empresa.cnpj pelos dígitos, uma única vez.
+
+        O cadastro manual grava os documentos com máscara ('123.456.789-09',
+        '11.222.333/0001-81'); comparar só dígitos evita duplicar esses registros.
+        """
+        self.clientes_por_doc = {}
+        for cliente in Cliente.objects.all():
+            doc = _only_digits(cliente.cpf)
+            if doc:
+                self.clientes_por_doc.setdefault(doc, cliente)
+        self.empresas_por_doc = {}
+        for empresa in Empresa.objects.select_related("endereco"):
+            doc = _only_digits(empresa.cnpj)
+            if doc:
+                self.empresas_por_doc.setdefault(doc, empresa)
+
+    def _step_db(self, record: dict, result: ClienteResult) -> Cliente | Empresa | None:
         if not self.sync_db:
             return None
 
-        doc = record["doc"]
-        if len(doc) > _CPF_MAX_LENGTH:
-            result.db = IGNORADO
-            self._warn(f"{self._label(result)}: documento com {len(doc)} dígitos não cabe no "
-                       f"banco (máx. {_CPF_MAX_LENGTH}), ignorado no banco", result)
-            return None
-
-        defaults = {
-            "nome_responsavel": (record.get("name") or "")[:_NOME_MAX_LENGTH],
-            "telefone": (record.get("phone") or "")[:_TELEFONE_MAX_LENGTH],
-            "email": record.get("email") or "",
-        }
-
+        doc_type = _doc_type(record["doc"])
         try:
-            if self.dry_run:
-                cliente = Cliente.objects.filter(cpf=doc).first()
-                result.db = EXISTENTE if cliente else CRIARIA
+            if doc_type == "CPF":
+                result.db_model = "cliente"
+                obj = self._sync_cliente(record, result)
+            elif doc_type == "CNPJ":
+                result.db_model = "empresa"
+                obj = self._sync_empresa(record, result)
             else:
-                cliente, created = Cliente.objects.get_or_create(cpf=doc, defaults=defaults)
-                result.db = CRIADO if created else EXISTENTE
-        except IntegrityError as exc:
+                result.db = IGNORADO
+                self._warn(f"{self._label(result)}: documento com {len(record['doc'])} dígitos não é "
+                           "CPF nem CNPJ, ignorado na base Supera", result)
+                return None
+        except (IntegrityError, DatabaseError) as exc:
             result.db = ERRO
-            self._error(f"{self._label(result)}: erro no banco ({exc})", result)
+            self._error(f"{self._label(result)}: erro na base Supera ({exc})", result)
             return None
+
+        if obj is not None and obj.pk:
+            result.db_id = obj.pk
 
         # Vincula IDs que já existem nas APIs (inclusive Nibo inativo).
-        nibo_existing = self.nibo_map.get(doc)
+        nibo_existing = self.nibo_map.get(record["doc"])
         if nibo_existing and nibo_existing.get("id"):
-            self._attach(cliente, "nibo_id", nibo_existing["id"], result)
-        asaas_existing = self.asaas_map.get(doc)
+            self._attach(obj, "nibo_id", nibo_existing["id"], result)
+        asaas_existing = self.asaas_map.get(record["doc"])
         if asaas_existing and asaas_existing.get("id"):
-            self._attach(cliente, "asaas_id", asaas_existing["id"], result)
+            self._attach(obj, "asaas_id", asaas_existing["id"], result)
+        return obj
 
+    def _sync_cliente(self, record: dict, result: ClienteResult) -> Cliente | None:
+        doc = record["doc"]
+        values = {
+            "nome_responsavel": _fit(record.get("name"), Cliente, "nome_responsavel"),
+            "telefone": _fit(record.get("phone"), Cliente, "telefone"),
+            "email": _fit(record.get("email"), Cliente, "email"),
+        }
+        cliente = self.clientes_por_doc.get(doc)
+        if cliente is not None:
+            result.db = EXISTENTE
+            self._fill_blanks(cliente, values, result)
+            return cliente
+
+        if self.dry_run:
+            result.db = CRIARIA
+            return None
+
+        with transaction.atomic():
+            cliente = Cliente.objects.create(cpf=format_cpf(doc), **values)
+        self.clientes_por_doc[doc] = cliente
+        result.db = CRIADO
         return cliente
 
-    def _attach(self, cliente: Cliente | None, field_name: str, value: Any, result: ClienteResult) -> None:
-        """Registra o ID externo no resultado e, fora do dry_run, grava no Cliente."""
+    def _sync_empresa(self, record: dict, result: ClienteResult) -> Empresa | None:
+        doc = record["doc"]
+        endereco_values = self._endereco_values(record)
+        empresa = self.empresas_por_doc.get(doc)
+
+        if empresa is not None:
+            result.db = EXISTENTE
+            self._fill_blanks(empresa, {"nome_empresa": _fit(record.get("name"), Empresa, "nome_empresa")}, result)
+            if endereco_values and not _has_endereco(empresa):
+                if self.dry_run:
+                    result.messages.append("criaria endereço da empresa")
+                else:
+                    empresa.endereco = EnderecoEmpresa.objects.create(empresa=empresa, **endereco_values)
+                    result.messages.append("endereço da empresa criado")
+            return empresa
+
+        if self.dry_run:
+            result.db = CRIARIA
+            return None
+
+        with transaction.atomic():
+            empresa = Empresa.objects.create(
+                cliente=None,  # a planilha do Domínio não traz o responsável (CPF)
+                nome_empresa=_fit(record.get("name"), Empresa, "nome_empresa"),
+                cnpj=format_cnpj(doc),
+                cnae="",  # a planilha do Domínio não traz o CNAE
+            )
+            if endereco_values:
+                empresa.endereco = EnderecoEmpresa.objects.create(empresa=empresa, **endereco_values)
+        self.empresas_por_doc[doc] = empresa
+        self._empresas_incompletas += 1
+        result.db = CRIADO
+        result.messages.append("empresa criada sem responsável e sem CNAE: completar no cadastro")
+        return empresa
+
+    @staticmethod
+    def _endereco_values(record: dict) -> dict | None:
+        """Campos de EnderecoEmpresa; None quando a planilha não traz endereço."""
+        if not (record.get("street") or record.get("cep")):
+            return None
+        return {
+            "logradouro": _fit(record.get("street"), EnderecoEmpresa, "logradouro"),
+            "numero": _fit(record.get("number") or "S/N", EnderecoEmpresa, "numero"),
+            "complemento": _fit(record.get("complement"), EnderecoEmpresa, "complemento") or None,
+            "bairro": _fit(record.get("district"), EnderecoEmpresa, "bairro"),
+            "cidade": _fit(record.get("city"), EnderecoEmpresa, "cidade"),
+            "estado": _fit(record.get("state"), EnderecoEmpresa, "estado").upper(),
+            "cep": _fit(format_cep(record.get("cep")), EnderecoEmpresa, "cep"),
+        }
+
+    def _fill_blanks(self, obj: Cliente | Empresa, values: dict, result: ClienteResult) -> None:
+        """Preenche apenas campos vazios de um registro existente; nunca sobrescreve dados."""
+        changed = [f for f, v in values.items() if v and not getattr(obj, f)]
+        if not changed:
+            return
+        if self.dry_run:
+            result.messages.append(f"completaria {', '.join(changed)}")
+            return
+        for f in changed:
+            setattr(obj, f, values[f])
+        obj.save(update_fields=changed)
+        result.messages.append(f"completado {', '.join(changed)}")
+
+    def _attach(self, obj: Cliente | Empresa | None, field_name: str, value: Any, result: ClienteResult) -> None:
+        """Registra o ID externo no resultado e, fora do dry_run, grava no Cliente/Empresa."""
         value = str(value)
         setattr(result, field_name, value)
-        if cliente is None:
+        if obj is None:
             return
-        current = getattr(cliente, field_name)
+        current = getattr(obj, field_name)
         if current == value:
             return
         if current:
@@ -216,15 +368,15 @@ class SyncOrchestrator:
         if self.dry_run:
             result.messages.append(f"atualizaria {field_name}={value}")
             return
-        setattr(cliente, field_name, value)
-        cliente.save(update_fields=[field_name])
-        result.messages.append(f"{field_name}={value} salvo")
+        setattr(obj, field_name, value)
+        obj.save(update_fields=[field_name])
+        result.messages.append(f"{field_name}={value} salvo em {obj._meta.model_name}")
 
     # ------------------------------------------------------------------
     # (4) Nibo
     # ------------------------------------------------------------------
 
-    def _step_nibo(self, record: dict, result: ClienteResult, cliente: Cliente | None) -> None:
+    def _step_nibo(self, record: dict, result: ClienteResult, obj: Cliente | Empresa | None) -> None:
         if not self.sync_nibo:
             return
 
@@ -254,7 +406,7 @@ class SyncOrchestrator:
         nibo_id = response.get("id")
         self.nibo_map[record["doc"]] = {"id": nibo_id, "name": record.get("name"), "is_inactive": False}
         if nibo_id:
-            self._attach(cliente, "nibo_id", nibo_id, result)
+            self._attach(obj, "nibo_id", nibo_id, result)
         else:
             self._warn(f"{self._label(result)}: Nibo não retornou o id do cliente criado", result)
 
@@ -262,18 +414,18 @@ class SyncOrchestrator:
     # (5) Asaas
     # ------------------------------------------------------------------
 
-    def _step_asaas(self, record: dict, result: ClienteResult, cliente: Cliente | None) -> None:
+    def _step_asaas(self, record: dict, result: ClienteResult, obj: Cliente | Empresa | None) -> None:
         if not self.sync_asaas:
             return
 
         existing = self.asaas_map.get(record["doc"])
         if existing:
-            # asaas_id já foi vinculado ao Cliente na etapa do banco.
+            # asaas_id já foi vinculado ao Cliente/Empresa na etapa da base Supera.
             result.asaas = EXISTENTE
             result.asaas_id = str(existing.get("id") or "") or None
             return
 
-        if record.get("doc_type") == "OUTRO":
+        if _doc_type(record["doc"]) == "OUTRO":
             result.asaas = IGNORADO
             self._warn(f"{self._label(result)}: documento '{record['doc']}' não é CPF/CNPJ, "
                        "não enviado ao Asaas", result)
@@ -293,7 +445,7 @@ class SyncOrchestrator:
         result.asaas = CRIADO
         self.asaas_map[record["doc"]] = response
         if response.get("id"):
-            self._attach(cliente, "asaas_id", response["id"], result)
+            self._attach(obj, "asaas_id", response["id"], result)
         else:
             self._warn(f"{self._label(result)}: Asaas não retornou o id do cliente criado", result)
 

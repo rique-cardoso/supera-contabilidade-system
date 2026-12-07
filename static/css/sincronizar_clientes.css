@@ -166,3 +166,34 @@
 .sync-avisos summary { cursor: pointer; font-weight: bold; }
 .sync-avisos ul { margin: 10px 0 0 20px; font-size: .9rem; display: grid; gap: 4px; }
 .sync-avisos__erro { color: var(--st-vencido); }
+
+/* Introdução e ajuda do formulário */
+.sync-intro {
+    margin-bottom: 16px;
+    padding: 16px 20px;
+    border-radius: 12px;
+    border-left: 4px solid var(--st-ativo);
+    background: var(--background-doc);
+    color: var(--light-font);
+    line-height: 1.5;
+}
+.sync-intro ol { margin: 8px 0 0 20px; display: grid; gap: 2px; }
+.sync-ajuda { display: block; margin-top: 4px; color: var(--icons); font-size: .8rem; }
+.sync-form__destinos small,
+.sync-form__dryrun small { color: var(--icons); font-size: .8rem; }
+.sync-form__dryrun span small { display: block; }
+.sync-form__aviso-tempo { flex-basis: 100%; margin: 0; }
+
+/* Alertas por tipo: inativo no Nibo (âmbar), documento inválido (vermelho), erro (vermelho) */
+.sync-alerta--inativo_nibo { color: var(--st-vencendo); background: var(--st-vencendo-background); }
+.sync-alerta--doc_invalido { color: var(--st-vencido);  background: var(--st-vencido-background); }
+.sync-alerta--erro         { color: #fff;               background: var(--st-vencido); }
+
+.sync-celula--inativo { box-shadow: inset 0 -3px 0 var(--st-vencendo); }
+.sync-celula--invalido { box-shadow: inset 0 -3px 0 var(--st-vencido); }
+
+.sync-linha--erro { background: var(--st-vencido-background); }
+.sync-linha--erro td:first-child { box-shadow: inset 4px 0 0 var(--st-vencido); }
+
+.sync-card__inativo strong { color: var(--st-vencendo); }
+.sync-card__invalido strong { color: var(--st-vencido); }

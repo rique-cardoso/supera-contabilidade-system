@@ -2,10 +2,12 @@ from unittest import mock
 
 from django.test import TestCase
 
-from clientes.models import Cliente
+from clientes.models import Cliente, Empresa, EnderecoEmpresa
 from services.asaas_client import AsaasClient, AsaasError
 from services.nibo_client import NiboClient
-from services.sync_orchestrator import CRIADO, CRIARIA, DESATIVADO, ERRO, EXISTENTE, IGNORADO, SyncOrchestrator
+from services.sync_orchestrator import (
+    CRIADO, CRIARIA, DESATIVADO, ERRO, EXISTENTE, IGNORADO, SyncOrchestrator, format_cnpj, format_cpf,
+)
 
 
 def _rec(code, name, doc, doc_type=None, **extra):
@@ -14,9 +16,12 @@ def _rec(code, name, doc, doc_type=None, **extra):
             "email": "", "additional_emails": "", "phone": None, **extra}
 
 
+ENDERECO = {"street": "Rua A", "number": "10", "district": "Centro", "city": "São Paulo",
+            "state": "SP", "cep": "01001000", "complement": "Sala 1"}
+
 REGISTROS = [
     _rec("1", "Ativa no Nibo", "11222333000181"),
-    _rec("2", "Inativa no Nibo", "22333444000181"),
+    _rec("2", "Inativa no Nibo", "22333444000181", **ENDERECO),
     _rec("3", "Pessoa Nova", "12345678909", email="p@x.com", phone="11999998888"),
     _rec("4", "Doc Estranho", "12345"),
 ]
@@ -78,65 +83,111 @@ class SyncOrchestratorTests(TestCase):
         report, por_codigo = self.run_sync(dry_run=True)
 
         self.assertEqual(Cliente.objects.count(), 0)
+        self.assertEqual(Empresa.objects.count(), 0)
         self.assertTrue(all(c.kwargs["dry_run"] is True for c in self.nibo.create_customer.call_args_list))
         self.assertTrue(all(c.kwargs["dry_run"] is True for c in self.asaas.create_customer.call_args_list))
         self.assertEqual(set(self.nibo.server), {"11222333000181", "22333444000181"})
         self.assertEqual(set(self.asaas.server), {"11222333000181"})
 
-        self.assertEqual([por_codigo[c].db for c in "1234"], [CRIARIA] * 4)
+        self.assertEqual([por_codigo[c].db for c in "1234"], [CRIARIA, CRIARIA, CRIARIA, IGNORADO])
+        self.assertEqual([por_codigo[c].db_model for c in "1234"], ["empresa", "empresa", "cliente", ""])
         self.assertEqual([por_codigo[c].nibo for c in "1234"], [EXISTENTE, IGNORADO, CRIARIA, CRIARIA])
         self.assertEqual([por_codigo[c].asaas for c in "1234"], [EXISTENTE, CRIARIA, CRIARIA, IGNORADO])
         self.assertEqual(report.summary["nibo"][CRIARIA], 2)
 
-    def test_dry_run_nao_altera_cliente_existente(self):
-        Cliente.objects.create(nome_responsavel="Já cadastrado", telefone="", email="", cpf="11222333000181")
+    def test_dry_run_nao_altera_registros_existentes(self):
+        Empresa.objects.create(nome_empresa="Já cadastrada", cnpj="11.222.333/0001-81", cnae="")
 
         _, por_codigo = self.run_sync(dry_run=True)
 
-        cliente = Cliente.objects.get(cpf="11222333000181")
-        self.assertIsNone(cliente.nibo_id)
-        self.assertIsNone(cliente.asaas_id)
+        empresa = Empresa.objects.get()
+        self.assertIsNone(empresa.nibo_id)
+        self.assertIsNone(empresa.asaas_id)
         self.assertEqual(por_codigo["1"].db, EXISTENTE)
         self.assertIn("atualizaria nibo_id=nibo-ativo", por_codigo["1"].messages)
-        self.assertEqual(Cliente.objects.count(), 1)
+        self.assertEqual(Cliente.objects.count(), 0)
 
-    # Execução real --------------------------------------------------------
+    # Mapeamento Supera ----------------------------------------------------
 
-    def test_execucao_grava_clientes_e_ids(self):
+    def test_cpf_vira_cliente_e_cnpj_vira_empresa_com_endereco(self):
         report, por_codigo = self.run_sync(dry_run=False)
 
-        ids = dict(Cliente.objects.values_list("cpf", "nibo_id"))
-        self.assertEqual(ids, {
-            "11222333000181": "nibo-ativo",
-            "22333444000181": "nibo-inativo",
-            "12345678909": "nibo-3",
-            "12345": "nibo-4",
-        })
-        asaas_ids = dict(Cliente.objects.values_list("cpf", "asaas_id"))
-        self.assertEqual(asaas_ids["11222333000181"], "cus_existente")
-        self.assertEqual(asaas_ids["12345678909"], "cus_3")
-        self.assertIsNone(asaas_ids["12345"])
+        pessoa = Cliente.objects.get()
+        self.assertEqual(
+            (pessoa.cpf, pessoa.nome_responsavel, pessoa.email, pessoa.telefone, pessoa.nibo_id, pessoa.asaas_id),
+            ("123.456.789-09", "Pessoa Nova", "p@x.com", "11999998888", "nibo-3", "cus_3"),
+        )
+        self.assertEqual(por_codigo["3"].db_id, pessoa.pk)
 
-        pessoa = Cliente.objects.get(cpf="12345678909")
-        self.assertEqual((pessoa.nome_responsavel, pessoa.email, pessoa.telefone),
-                         ("Pessoa Nova", "p@x.com", "11999998888"))
+        empresas = {e.cnpj: e for e in Empresa.objects.all()}
+        self.assertEqual(set(empresas), {"11.222.333/0001-81", "22.333.444/0001-81"})
+        ativa = empresas["11.222.333/0001-81"]
+        self.assertEqual((ativa.nome_empresa, ativa.nibo_id, ativa.asaas_id, ativa.cliente, ativa.cnae),
+                         ("Ativa no Nibo", "nibo-ativo", "cus_existente", None, ""))
+        self.assertFalse(EnderecoEmpresa.objects.filter(empresa=ativa).exists())
 
+        inativa = empresas["22.333.444/0001-81"]
+        self.assertEqual((inativa.nibo_id, inativa.asaas_id), ("nibo-inativo", "cus_2"))
+        end = inativa.endereco
+        self.assertEqual(
+            (end.logradouro, end.numero, end.complemento, end.bairro, end.cidade, end.estado, end.cep),
+            ("Rua A", "10", "Sala 1", "Centro", "São Paulo", "SP", "01001-000"),
+        )
+
+        self.assertEqual(por_codigo["4"].db, IGNORADO)
+        self.assertTrue(any("não é CPF nem CNPJ" in a for a in report.avisos))
         self.assertTrue(any("inativo no Nibo" in a for a in report.avisos))
         self.assertTrue(any("não é CPF/CNPJ" in a for a in report.avisos))
+        self.assertTrue(any("2 empresa(s) criada(s)" in a for a in report.avisos))
         self.assertEqual(report.erros, [])
+
+    def test_nao_duplica_registros_cadastrados_com_mascara(self):
+        """O cadastro manual grava CPF/CNPJ formatados; a sincronização deve reconhecê-los."""
+        responsavel = Cliente.objects.create(nome_responsavel="Pessoa Antiga", telefone="", email="",
+                                             cpf="123.456.789-09")
+        empresa = Empresa.objects.create(cliente=responsavel, nome_empresa="Ativa Ltda",
+                                         cnpj="11.222.333/0001-81", cnae="4567-8/94")
+
+        _, por_codigo = self.run_sync(dry_run=False)
+
+        self.assertEqual(Cliente.objects.count(), 1)
+        self.assertEqual(Empresa.objects.count(), 2)  # só a "Inativa no Nibo" é nova
+        self.assertEqual((por_codigo["1"].db, por_codigo["3"].db), (EXISTENTE, EXISTENTE))
+
+        responsavel.refresh_from_db()
+        empresa.refresh_from_db()
+        # Dados existentes não são sobrescritos; vazios são completados.
+        self.assertEqual(responsavel.nome_responsavel, "Pessoa Antiga")
+        self.assertEqual((responsavel.email, responsavel.telefone), ("p@x.com", "11999998888"))
+        self.assertEqual((empresa.nome_empresa, empresa.cliente, empresa.cnae),
+                         ("Ativa Ltda", responsavel, "4567-8/94"))
+        self.assertEqual((empresa.nibo_id, empresa.asaas_id), ("nibo-ativo", "cus_existente"))
+        self.assertEqual((responsavel.nibo_id, responsavel.asaas_id), ("nibo-3", "cus_3"))
+
+    def test_empresa_existente_sem_endereco_ganha_endereco(self):
+        Empresa.objects.create(nome_empresa="Inativa", cnpj="22.333.444/0001-81", cnae="")
+
+        self.run_sync(dry_run=False)
+
+        self.assertEqual(Empresa.objects.get(cnpj="22.333.444/0001-81").endereco.logradouro, "Rua A")
+
+    # Idempotência ---------------------------------------------------------
 
     def test_idempotencia_segunda_execucao_nao_duplica(self):
         self.run_sync(dry_run=False)
         self.nibo.create_customer.reset_mock()
         self.asaas.create_customer.reset_mock()
-        snapshot = list(Cliente.objects.order_by("cpf").values("cpf", "nibo_id", "asaas_id"))
+        snap_cli = list(Cliente.objects.order_by("cpf").values("cpf", "nibo_id", "asaas_id"))
+        snap_emp = list(Empresa.objects.order_by("cnpj").values("cnpj", "nibo_id", "asaas_id"))
 
         report, por_codigo = self.run_sync(dry_run=False)
 
         self.nibo.create_customer.assert_not_called()
         self.asaas.create_customer.assert_not_called()
-        self.assertEqual(list(Cliente.objects.order_by("cpf").values("cpf", "nibo_id", "asaas_id")), snapshot)
-        self.assertEqual([por_codigo[c].db for c in "1234"], [EXISTENTE] * 4)
+        self.assertEqual(list(Cliente.objects.order_by("cpf").values("cpf", "nibo_id", "asaas_id")), snap_cli)
+        self.assertEqual(list(Empresa.objects.order_by("cnpj").values("cnpj", "nibo_id", "asaas_id")), snap_emp)
+        self.assertEqual(EnderecoEmpresa.objects.count(), 1)
+        self.assertEqual([por_codigo[c].db for c in "1234"], [EXISTENTE, EXISTENTE, EXISTENTE, IGNORADO])
         self.assertEqual([por_codigo[c].nibo for c in "1234"], [EXISTENTE, IGNORADO, EXISTENTE, EXISTENTE])
         self.assertEqual([por_codigo[c].asaas for c in "1234"], [EXISTENTE, EXISTENTE, EXISTENTE, IGNORADO])
         self.assertEqual(report.summary["db"][CRIADO], 0)
@@ -145,6 +196,7 @@ class SyncOrchestratorTests(TestCase):
         """Clientes já criados nas APIs mas ausentes no banco são vinculados, não recriados."""
         self.run_sync(dry_run=False)
         Cliente.objects.all().delete()
+        Empresa.objects.all().delete()
         self.nibo.create_customer.reset_mock()
         self.asaas.create_customer.reset_mock()
 
@@ -152,8 +204,10 @@ class SyncOrchestratorTests(TestCase):
 
         self.nibo.create_customer.assert_not_called()
         self.asaas.create_customer.assert_not_called()
-        self.assertEqual(Cliente.objects.get(cpf="12345678909").nibo_id, "nibo-3")
-        self.assertEqual(Cliente.objects.get(cpf="12345678909").asaas_id, "cus_3")
+        pessoa = Cliente.objects.get(cpf=format_cpf("12345678909"))
+        self.assertEqual((pessoa.nibo_id, pessoa.asaas_id), ("nibo-3", "cus_3"))
+        empresa = Empresa.objects.get(cnpj=format_cnpj("22333444000181"))
+        self.assertEqual((empresa.nibo_id, empresa.asaas_id), ("nibo-inativo", "cus_2"))
 
     # Mapas e destinos -----------------------------------------------------
 
@@ -168,13 +222,15 @@ class SyncOrchestratorTests(TestCase):
 
         self.nibo.fetch_all_customers.assert_not_called()
         self.asaas.fetch_all_customers.assert_not_called()
-        self.assertEqual(Cliente.objects.count(), 4)
+        self.assertEqual((Cliente.objects.count(), Empresa.objects.count()), (1, 2))
         self.assertEqual({c.nibo for c in por_codigo.values()}, {DESATIVADO})
+        self.assertEqual({c.asaas for c in por_codigo.values()}, {DESATIVADO})
 
-    def test_sem_banco_nao_grava_cliente(self):
+    def test_sem_supera_nao_grava_nada_no_banco(self):
         _, por_codigo = self.run_sync(dry_run=False, sync_db=False)
 
-        self.assertEqual(Cliente.objects.count(), 0)
+        self.assertEqual((Cliente.objects.count(), Empresa.objects.count()), (0, 0))
+        self.assertEqual(por_codigo["3"].db, DESATIVADO)
         self.assertEqual(por_codigo["3"].nibo, CRIADO)
         self.assertEqual(por_codigo["3"].nibo_id, "nibo-3")
 
@@ -195,7 +251,7 @@ class SyncOrchestratorTests(TestCase):
         self.assertEqual(por_codigo["2"].asaas, CRIADO)
         self.assertEqual(por_codigo["3"].nibo, CRIADO)
         self.assertEqual(len(report.erros), 1)
-        self.assertIsNone(Cliente.objects.get(cpf="12345678909").asaas_id)
+        self.assertIsNone(Cliente.objects.get().asaas_id)
 
     def test_registro_sem_documento_e_ignorado(self):
         self.parse.side_effect = lambda *a, **k: ([_rec("9", "Sem Doc", "", doc_type="OUTRO")], [])
@@ -206,3 +262,11 @@ class SyncOrchestratorTests(TestCase):
         self.assertEqual(Cliente.objects.count(), 0)
         self.nibo.create_customer.assert_not_called()
         self.assertTrue(any("sem documento" in a for a in report.avisos))
+
+    def test_relatorio_serializavel_com_resumo_por_destino(self):
+        report, _ = self.run_sync(dry_run=True)
+
+        data = report.to_dict()
+        self.assertEqual(set(data["summary"]), {"db", "nibo", "asaas"})
+        self.assertEqual(data["summary"]["db"], {CRIADO: 0, CRIARIA: 3, EXISTENTE: 0, IGNORADO: 1, ERRO: 0})
+        self.assertIn("db_model", data["clientes"][0])

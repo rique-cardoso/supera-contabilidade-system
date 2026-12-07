@@ -91,8 +91,9 @@ class NiboClient:
         self.session = requests.Session()
         self.session.headers.update({
             "X-API-Key": self.api_key,
-            "accept": "application/json",
             "Metadata": "*",
+            "accept": "application/json",
+            "content-type": "application/json",
         })
 
     # ------------------------------------------------------------------
@@ -220,14 +221,33 @@ class NiboClient:
             doc = customer["document"].get("number")
         return _only_digits(doc or customer.get("document"))
 
+    @staticmethod
+    def _extract_total(page: Any) -> int | None:
+        """metadata.totalAllItems (enviado quando o header Metadata: * está presente)."""
+        if not isinstance(page, dict):
+            return None
+        metadata = page.get("metadata")
+        if isinstance(metadata, dict):
+            total = metadata.get("totalAllItems")
+            if isinstance(total, (int, float)) and not isinstance(total, bool):
+                return int(total)
+        return None
+
     def fetch_all_customers(self) -> dict[str, dict]:
         """
         Retorna {documento só dígitos: {"id", "name", "code", "is_inactive"}} de todos os
-        clientes do escritório. Clientes sem documento são ignorados.
+        clientes do escritório (ativos e inativos). Clientes sem documento são ignorados.
+
+        Pagina com OData ($top/$skip/$orderby=name) até atingir metadata.totalAllItems
+        (ou uma página incompleta, quando o total não vier). Se o mesmo documento
+        aparecer ativo e inativo, prevalece o ativo.
         """
         customers: dict[str, dict] = {}
         seen_ids: set[str] = set()
         skip = 0
+        total: int | None = None
+        max_pages: int | None = None
+        pages = 0
 
         while True:
             page = self._request(
@@ -235,7 +255,13 @@ class NiboClient:
                 self._customers_path,
                 params={"$top": PAGE_SIZE, "$skip": skip, "$orderby": "name"},
             )
+            pages += 1
             items = self._extract_items(page)
+            if total is None:
+                total = self._extract_total(page)
+                if total is not None:
+                    # Trava anti-loop: nunca mais páginas do que o total permite (+1 de folga).
+                    max_pages = total // PAGE_SIZE + 2
             if not items:
                 break
 
@@ -251,12 +277,15 @@ class NiboClient:
                 doc = self._customer_doc(customer)
                 if not doc:
                     continue
-                customers[doc] = {
+                entry = {
                     "id": customer.get("id"),
                     "name": customer.get("name"),
                     "code": customer.get("code"),
                     "is_inactive": customer.get("inactiveDate") is not None,
                 }
+                current = customers.get(doc)
+                if current is None or (current["is_inactive"] and not entry["is_inactive"]):
+                    customers[doc] = entry
 
             # Trava anti-loop: se a página só trouxe IDs já vistos, a paginação não está avançando.
             if new_in_page == 0:
@@ -264,9 +293,18 @@ class NiboClient:
                     "Nibo: página com $skip=%d só trouxe IDs repetidos; interrompendo paginação.", skip
                 )
                 break
-            if len(items) < PAGE_SIZE:
-                break
             skip += len(items)
+            if total is not None:
+                if skip >= total:
+                    break
+                if max_pages is not None and pages >= max_pages:
+                    logger.warning(
+                        "Nibo: %d páginas lidas sem atingir totalAllItems=%d; interrompendo paginação.",
+                        pages, total,
+                    )
+                    break
+            elif len(items) < PAGE_SIZE:
+                break
 
         return customers
 

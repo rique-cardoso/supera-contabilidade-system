@@ -267,7 +267,8 @@ def _normalize_emails(raw: Any, warn) -> tuple[str, str]:
         emails.append(part)
     if not emails:
         return "", ""
-    return emails[0], ", ".join(emails[1:])
+    # Asaas espera additionalEmails separados por vírgula.
+    return emails[0], ",".join(emails[1:])
 
 
 def _normalize_phone(raw: Any, warn) -> str | None:

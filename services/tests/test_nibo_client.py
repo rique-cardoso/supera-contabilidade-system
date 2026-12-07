@@ -137,3 +137,69 @@ class NiboClientTests(SimpleTestCase):
 
         self.assertEqual(criado["id"], "guid-123")
         self.assertEqual(criado["documentType"], 0)
+
+    # Headers / totalAllItems / payload ----------------------------------
+
+    def test_headers_obrigatorios(self):
+        headers = self.client.session.headers
+        self.assertEqual(headers["X-API-Key"], "chave")
+        self.assertEqual(headers["Metadata"], "*")
+        self.assertEqual(headers["accept"], "application/json")
+        self.assertEqual(headers["content-type"], "application/json")
+        self.assertEqual(self.client.base_url, "https://api.nibo.com.br/accountant/api/v1")
+
+    def test_paginacao_para_em_total_all_items_e_usa_orderby(self):
+        total = PAGE_SIZE + 1
+        self.request.side_effect = [
+            fake_response(body={"items": [_customer(i) for i in range(1, PAGE_SIZE + 1)],
+                                "metadata": {"totalAllItems": total}}),
+            fake_response(body={"items": [_customer(total)], "metadata": {"totalAllItems": total}}),
+            AssertionError("não deveria buscar além de totalAllItems"),
+        ]
+
+        clientes = self.client.fetch_all_customers()
+
+        self.assertEqual(len(clientes), total)
+        self.assertEqual(self.request.call_count, 2)
+        self.assertTrue(all(c.kwargs["params"]["$orderby"] == "name" for c in self.request.call_args_list))
+
+    def test_total_all_items_exato_nao_busca_pagina_extra(self):
+        self.request.side_effect = [
+            fake_response(body={"items": [_customer(i) for i in range(1, PAGE_SIZE + 1)],
+                                "metadata": {"totalAllItems": PAGE_SIZE}}),
+            AssertionError("não deveria buscar outra página"),
+        ]
+
+        self.assertEqual(len(self.client.fetch_all_customers()), PAGE_SIZE)
+
+    def test_documento_ativo_prevalece_sobre_inativo(self):
+        doc = "11222333000181"
+        self.request.return_value = fake_response(body={"items": [
+            {"id": "ativo", "documentNumber": doc, "inactiveDate": None},
+            {"id": "inativo", "documentNumber": doc, "inactiveDate": "2024-01-01"},
+        ]})
+
+        cliente = self.client.fetch_all_customers()[doc]
+
+        self.assertEqual((cliente["id"], cliente["is_inactive"]), ("ativo", False))
+
+    def test_payload_completo_e_post_na_rota_de_clientes(self):
+        self.request.return_value = fake_response(body={"id": "novo"})
+        registro = {
+            "code": "7", "name": "Empresa X", "doc": "11222333000181", "state_reg": "123", "city_reg": "",
+            "city": "São Paulo", "state": "SP", "street": "Rua A", "number": "10", "complement": "",
+            "district": "Centro", "cep": "01001000",
+        }
+
+        criado = self.client.create_customer(registro, dry_run=False)
+
+        self.assertEqual(criado["id"], "novo")
+        method, url = self.request.call_args.args
+        self.assertEqual(method, "POST")
+        self.assertTrue(url.endswith("/accountingfirms/firm-1/customers"))
+        self.assertEqual(self.request.call_args.kwargs["json"], {
+            "name": "Empresa X", "code": "7", "documentNumber": "11222333000181", "documentType": 1,
+            "stateRegistration": "123",
+            "address": {"city": "São Paulo", "state": "SP", "street": "Rua A", "number": "10",
+                        "district": "Centro", "postalCode": "01001000"},
+        })

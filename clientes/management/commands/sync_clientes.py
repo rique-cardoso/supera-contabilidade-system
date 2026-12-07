@@ -17,7 +17,7 @@ class Command(BaseCommand):
 
     def add_arguments(self, parser):
         parser.add_argument("caminho_arquivo", help="Caminho do arquivo .xls ou .xlsx")
-        parser.add_argument("--db", action="store_true", help="Sincronizar com o banco (model Cliente)")
+        parser.add_argument("--db", action="store_true", help="Sincronizar com a base Supera (CPF -> Cliente, CNPJ -> Empresa + Endereço)")
         parser.add_argument("--nibo", action="store_true", help="Sincronizar com o Nibo")
         parser.add_argument("--asaas", action="store_true", help="Sincronizar com o Asaas")
         parser.add_argument(

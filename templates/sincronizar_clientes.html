@@ -4,7 +4,7 @@
 {% block title %}Sincronizar Clientes | Supera{% endblock %}
 
 {% block extra_css %}
-    <link rel="stylesheet" href="{% static 'css/sincronizar_clientes.css' %}?v=1"/>
+    <link rel="stylesheet" href="{% static 'css/sincronizar_clientes.css' %}?v=2"/>
 {% endblock %}
 
 {% block content %}
@@ -19,28 +19,58 @@
   </div>
   {% endif %}
 
+  <section class="sync-intro">
+    <p>
+      Envie a planilha de clientes/empresas <strong>exportada do Domínio (Thomson Reuters)</strong>.
+      O sistema identifica cada registro pelo CPF/CNPJ e cadastra apenas o que ainda não existe
+      em cada destino escolhido &mdash; nada é duplicado.
+    </p>
+    <ol>
+      <li>Selecione o arquivo <strong>.xls</strong> ou <strong>.xlsx</strong> (até 10 MB).</li>
+      <li>Marque os sistemas que devem receber os clientes.</li>
+      <li>Rode primeiro em <strong>Modo Simulação</strong>, confira o relatório e só então desmarque para gravar.</li>
+    </ol>
+  </section>
+
   <form method="post" enctype="multipart/form-data" class="sync-form" id="formSync">
     {% csrf_token %}
     <div class="sync-form__arquivo">
       <label for="arquivo">Planilha do Domínio (.xls ou .xlsx)</label>
       <input type="file" name="arquivo" id="arquivo" accept=".xls,.xlsx" required>
+      <small class="sync-ajuda">A linha de cabeçalho deve começar pela coluna &ldquo;Código&rdquo;.</small>
     </div>
 
     <fieldset class="sync-form__destinos">
       <legend>Sistemas de destino</legend>
-      <label><input type="checkbox" name="sync_db" {% if form.sync_db %}checked{% endif %}> Supera</label>
-      <label><input type="checkbox" name="sync_nibo" {% if form.sync_nibo %}checked{% endif %}> Nibo</label>
-      <label><input type="checkbox" name="sync_asaas" {% if form.sync_asaas %}checked{% endif %}> Asaas</label>
+      <label title="CPF vira Cliente; CNPJ vira Empresa com endereço">
+        <input type="checkbox" name="sync_db" {% if form.sync_db %}checked{% endif %}>
+        Base Supera <small>(clientes e empresas)</small>
+      </label>
+      <label title="Clientes inativos no Nibo não são reativados">
+        <input type="checkbox" name="sync_nibo" {% if form.sync_nibo %}checked{% endif %}>
+        Nibo Obrigações
+      </label>
+      <label title="Documentos que não são CPF/CNPJ não são enviados">
+        <input type="checkbox" name="sync_asaas" {% if form.sync_asaas %}checked{% endif %}>
+        Asaas
+      </label>
     </fieldset>
 
     <label class="sync-form__dryrun">
       <input type="checkbox" name="dry_run" id="dry_run" {% if form.dry_run %}checked{% endif %}>
-      Modo Simulação <small>(não grava no banco nem envia às APIs)</small>
+      <span>
+        <strong>Modo Simulação</strong> (recomendado)
+        <small>Mostra o que seria feito sem gravar no banco nem enviar às APIs.</small>
+      </span>
     </label>
 
     <button type="submit" class="sync-btn" id="btnSync">
       <i class="fa-solid fa-arrows-rotate"></i> <span>Processar</span>
     </button>
+    <p class="sync-ajuda sync-form__aviso-tempo" id="avisoTempo" hidden>
+      Processando&hellip; com muitos clientes novos pode levar alguns minutos por causa do limite de
+      requisições do Nibo. Não feche nem recarregue a página.
+    </p>
   </form>
 
   {% if relatorio %}
@@ -75,8 +105,8 @@
       <div class="sync-card sync-card--alerta">
         <span class="sync-card__titulo">Alertas</span>
         <ul class="sync-card__lista">
-          <li><span>Inativos no Nibo</span><strong>{{ cards.inativos_nibo }}</strong></li>
-          <li><span>Documentos inválidos</span><strong>{{ cards.docs_invalidos }}</strong></li>
+          <li class="sync-card__inativo"><span>Inativos no Nibo</span><strong>{{ cards.inativos_nibo }}</strong></li>
+          <li class="sync-card__invalido"><span>Documentos inválidos</span><strong>{{ cards.docs_invalidos }}</strong></li>
           <li class="{% if cards.erros %}sync-card__erro{% endif %}"><span>Erros</span><strong>{{ cards.erros }}</strong></li>
         </ul>
       </div>
@@ -97,24 +127,24 @@
         </thead>
         <tbody>
           {% for l in linhas %}
-          <tr class="{% if l.alertas %}sync-linha--alerta{% endif %}">
+          <tr class="{% if l.alerta_erro %}sync-linha--erro{% elif l.alertas %}sync-linha--alerta{% endif %}">
             <td>{{ l.code }}</td>
             <td>{{ l.name|default:"(sem nome)" }}</td>
             <td>{{ l.doc }} <small class="sync-doc-tipo">{{ l.doc_type }}</small></td>
-            <td><span class="sync-status" data-status="{{ l.db }}">{{ l.db_label }}</span></td>
-            <td>
+            <td><span class="sync-status" data-status="{{ l.db }}">{{ l.db_label }}</span>{% if l.db_model %}<small class="sync-id">{{ l.db_model|capfirst }}</small>{% endif %}</td>
+            <td class="{% if l.alerta_inativo_nibo %}sync-celula--inativo{% endif %}">
               <span class="sync-status" data-status="{{ l.nibo }}">{{ l.nibo_label }}</span>
               {% if l.nibo_id %}<small class="sync-id" title="{{ l.nibo_id }}">{{ l.nibo_id|truncatechars:14 }}</small>{% endif %}
             </td>
-            <td>
+            <td class="{% if l.alerta_doc_invalido and l.asaas == 'ignorado' %}sync-celula--invalido{% endif %}">
               <span class="sync-status" data-status="{{ l.asaas }}">{{ l.asaas_label }}</span>
               {% if l.asaas_id %}<small class="sync-id" title="{{ l.asaas_id }}">{{ l.asaas_id|truncatechars:14 }}</small>{% endif %}
             </td>
             <td>
               {% for a in l.alertas %}
-              <span class="sync-alerta">
-                {% if a == 'Inativo no Nibo' %}<i class="fa-solid fa-user-slash"></i>{% elif a == 'Documento inválido' %}<i class="fa-solid fa-id-card"></i>{% else %}<i class="fa-solid fa-triangle-exclamation"></i>{% endif %}
-                {{ a }}
+              <span class="sync-alerta sync-alerta--{{ a.tipo }}">
+                {% if a.tipo == 'inativo_nibo' %}<i class="fa-solid fa-user-slash"></i>{% elif a.tipo == 'doc_invalido' %}<i class="fa-solid fa-id-card"></i>{% else %}<i class="fa-solid fa-triangle-exclamation"></i>{% endif %}
+                {{ a.texto }}
               </span>
               {% endfor %}
               {% if l.messages %}
@@ -186,6 +216,7 @@
       }
       btn.disabled = true;
       btn.querySelector('span').textContent = 'Processando...';
+      document.getElementById('avisoTempo').hidden = false;
     });
   })();
 </script>

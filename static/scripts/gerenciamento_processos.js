@@ -414,7 +414,7 @@ function onEmpresaChange(empresaId) {
   fetchJSON(`/api/empresas/${empresaId}/detalhes/`)
     .then((data) => {
       renderizarCardEmpresa(data);
-      renderizarCardCliente(data.cliente);
+      data.cliente ? renderizarCardCliente(data.cliente) : limparCardCliente();
       estado.enderecoCompleto =
         data.endereco?.completo || "Endereço não cadastrado.";
     })
@@ -1244,7 +1244,7 @@ function abrirModalFormEmpresa(empresa = null) {
             document.getElementById("empresaCnpj").value = empresa.cnpj;
             document.getElementById("empresaCnae").value = empresa.cnae;
 
-            sel.value = empresa.cliente_id;
+            sel.value = empresa.cliente_id ?? "";
 
             // Se a empresa vinda do banco já possuir endereço, popula o formulário
             if (empresa.endereco) {

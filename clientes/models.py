@@ -21,16 +21,24 @@ class Cliente(models.Model):
         return self.nome_responsavel
     
 class Empresa(models.Model):
+    # Opcional apenas para empresas importadas da planilha do Domínio, que não
+    # trazem o responsável. O cadastro manual (salvar_empresa) continua exigindo.
     cliente = models.ForeignKey(
         Cliente,
         on_delete=models.CASCADE,
-        related_name='empresas'
+        related_name='empresas',
+        null=True,
+        blank=True,
     )
 
     nome_empresa = models.CharField(max_length=255)
     cnpj = models.CharField(max_length=18, unique=True)
-    cnae = models.CharField(max_length=10)
+    cnae = models.CharField(max_length=10, blank=True)
     data_criacao = models.DateTimeField(auto_now_add=True)
+
+    # IDs de integração com sistemas externos (cliente PJ no Nibo/Asaas)
+    asaas_id = models.CharField(max_length=100, blank=True, null=True, db_index=True)
+    nibo_id = models.CharField(max_length=100, blank=True, null=True, db_index=True)
 
     class Meta:
         verbose_name = "Empresa"

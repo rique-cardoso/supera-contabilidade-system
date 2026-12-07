@@ -245,13 +245,14 @@ def obter_processo_completo(request, processo_id):
         except Exception:
             pass # Sem endereço cadastrado
 
-        cliente = empresa.cliente
-        cliente_data = {
-            'nome_responsavel': cliente.nome_responsavel,
-            'cpf': cliente.cpf,
-            'telefone': cliente.telefone,
-            'email': cliente.email,
-        }
+        cliente = empresa.cliente  # pode ser None (empresa importada sem responsável)
+        if cliente:
+            cliente_data = {
+                'nome_responsavel': cliente.nome_responsavel,
+                'cpf': cliente.cpf,
+                'telefone': cliente.telefone,
+                'email': cliente.email,
+            }
 
     # Serializar processos relacionados
     relacionados_data = [
@@ -364,7 +365,8 @@ def upload_anexo(request, fase_id):
 
     try:
         # A Mágica da Hierarquia: Pegamos os nomes navegando pelos relacionamentos!
-        nome_cliente = fase.processo.empresa.cliente.nome_responsavel
+        cliente = fase.processo.empresa.cliente
+        nome_cliente = cliente.nome_responsavel if cliente else 'Sem responsável'
         nome_empresa = fase.processo.empresa.nome_empresa
         protocolo = fase.processo.protocolo
 
@@ -572,7 +574,7 @@ def obter_empresa_detalhes(request, empresa_id):
             'cpf': empresa.cliente.cpf,
             'telefone': empresa.cliente.telefone,
             'email': empresa.cliente.email,
-        },
+        } if empresa.cliente else None,
     }
     
     try:

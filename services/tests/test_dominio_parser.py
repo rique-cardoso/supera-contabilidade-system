@@ -55,7 +55,7 @@ class MultiplosEmailsTests(SimpleTestCase):
         registro, _ = self._parse_email("a@x.com; b@x.com, c@x.com")
 
         self.assertEqual(registro["email"], "a@x.com")
-        self.assertEqual(registro["additional_emails"], "b@x.com, c@x.com")
+        self.assertEqual(registro["additional_emails"], "b@x.com,c@x.com")
 
     def test_remove_duplicados_ignorando_maiusculas(self):
         registro, _ = self._parse_email("A@X.com; a@x.com b@x.com")
@@ -75,3 +75,79 @@ class MultiplosEmailsTests(SimpleTestCase):
 
         self.assertEqual(registro["email"], "unico@x.com")
         self.assertEqual(registro["additional_emails"], "")
+
+
+class CabecalhoELinhasTests(SimpleTestCase):
+    def test_localiza_cabecalho_dinamico_e_ignora_colunas_vazias(self):
+        data = make_xlsx([
+            ["Relação de Empresas", None, None],
+            ["Emitido em 01/12/2026"],
+            [],
+            ["Código", "Nome", None, "CNPJ/CPF", None, "CEP", "Telefone"],
+            [10, "Empresa X", "lixo", "11.222.333/0001-81", "lixo", "01.001-000", "(11) 3333-4444"],
+            ["Total de empresas: 1"],
+            ["Página 1 de 1"],
+        ])
+
+        registros, avisos = parse_dominio_file(data)
+
+        self.assertEqual(len(registros), 1)
+        r = registros[0]
+        self.assertEqual((r["code"], r["name"], r["doc"], r["doc_type"]), ("10", "Empresa X", "11222333000181", "CNPJ"))
+        self.assertEqual((r["cep"], r["phone"]), ("01001000", "1133334444"))
+        self.assertFalse(any("não reconhecida" in a for a in avisos))
+
+    def test_so_le_linhas_com_codigo_numerico(self):
+        data = make_xlsx([
+            HEADER,
+            ["Código", "Nome", "CNPJ/CPF", "", "", ""],  # cabeçalho repetido (quebra de página)
+            [1.0, "Numérico float", "12345678909", "", "", ""],
+            ["002", "Numérico texto", "98765432100", "", "", ""],
+            ["A3", "Código alfanumérico", "11222333000181", "", "", ""],
+            [None, "Sem código", "22333444000181", "", "", ""],
+        ])
+
+        registros, _ = parse_dominio_file(data)
+
+        self.assertEqual([r["code"] for r in registros], ["1", "002"])
+
+    def test_sem_cabecalho_lanca_erro(self):
+        with self.assertRaisesMessage(ValueError, "Cabeçalho não encontrado"):
+            parse_dominio_file(make_xlsx([["Nome", "CNPJ"], ["X", "1"]]))
+
+    def test_classifica_documento(self):
+        data = make_xlsx([
+            HEADER,
+            [1, "PJ", "11.222.333/0001-81", "", "", ""],
+            [2, "PF", "123.456.789-09", "", "", ""],
+            [3, "Outro", "12.345", "", "", ""],
+        ])
+
+        registros, avisos = parse_dominio_file(data)
+
+        self.assertEqual([(r["doc"], r["doc_type"]) for r in registros],
+                         [("11222333000181", "CNPJ"), ("12345678909", "CPF"), ("12345", "OUTRO")])
+        self.assertTrue(any("classificado como OUTRO" in a for a in avisos))
+
+
+class TelefoneTests(SimpleTestCase):
+    def _phone(self, cell):
+        data = make_xlsx([HEADER, [1, "Empresa", "11222333000181", "SP", "", cell]])
+        registros, avisos = parse_dominio_file(data)
+        return registros[0]["phone"], avisos
+
+    def test_aceita_10_e_11_digitos(self):
+        self.assertEqual(self._phone("(11) 3333-4444")[0], "1133334444")
+        self.assertEqual(self._phone("(11) 99999-8888")[0], "11999998888")
+
+    def test_tamanho_invalido_vira_none_com_aviso(self):
+        for cell in ("3333-4444", "+55 (11) 99999-8888"):
+            with self.subTest(cell=cell):
+                phone, avisos = self._phone(cell)
+                self.assertIsNone(phone)
+                self.assertTrue(any("telefone" in a and "inválido" in a for a in avisos))
+
+    def test_vazio_vira_none_sem_aviso(self):
+        phone, avisos = self._phone("")
+        self.assertIsNone(phone)
+        self.assertFalse(any("telefone" in a for a in avisos))

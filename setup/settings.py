@@ -181,3 +181,5 @@ DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
 NIBO_API_KEY = config('NIBO_API_KEY', default='')
 NIBO_FIRM_ID = config('NIBO_FIRM_ID', default='')
 ASAAS_API_KEY = config('ASAAS_API_KEY', default='')
+# Vazio = inferido pela chave ($aact_hmlg_ -> https://api-sandbox.asaas.com/v3, senão https://api.asaas.com/v3)
+ASAAS_BASE_URL = config('ASAAS_BASE_URL', default='')

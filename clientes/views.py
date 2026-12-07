@@ -1,4 +1,5 @@
 import csv
+import io
 import json
 import re
 
@@ -181,23 +182,33 @@ SYNC_STATUS_LABELS = {
 }
 
 
+ALERTA_INATIVO_NIBO = 'inativo_nibo'
+ALERTA_DOC_INVALIDO = 'doc_invalido'
+ALERTA_ERRO = 'erro'
+
+
 def _sync_linhas(relatorio):
-    """Converte o relatório (dict) em linhas prontas para a tabela/CSV, com alertas."""
+    """Converte o relatório (dict) em linhas prontas para a tabela/CSV, com alertas tipados."""
     linhas = []
     for c in relatorio['clientes']:
         alertas = []
         if c['nibo'] == 'ignorado':
-            alertas.append('Inativo no Nibo')
+            alertas.append({'tipo': ALERTA_INATIVO_NIBO, 'texto': 'Inativo no Nibo'})
         if c['doc_type'] == 'OUTRO':
-            alertas.append('Documento inválido')
+            texto = 'Documento inválido no Asaas' if c['asaas'] == 'ignorado' else 'Documento inválido'
+            alertas.append({'tipo': ALERTA_DOC_INVALIDO, 'texto': texto})
         if 'erro' in (c['db'], c['nibo'], c['asaas']):
-            alertas.append('Erro')
+            alertas.append({'tipo': ALERTA_ERRO, 'texto': 'Erro'})
+        tipos = {a['tipo'] for a in alertas}
         linhas.append({
             **c,
             'db_label': SYNC_STATUS_LABELS.get(c['db'], c['db']),
             'nibo_label': SYNC_STATUS_LABELS.get(c['nibo'], c['nibo']),
             'asaas_label': SYNC_STATUS_LABELS.get(c['asaas'], c['asaas']),
             'alertas': alertas,
+            'alerta_inativo_nibo': ALERTA_INATIVO_NIBO in tipos,
+            'alerta_doc_invalido': ALERTA_DOC_INVALIDO in tipos,
+            'alerta_erro': ALERTA_ERRO in tipos,
         })
     return linhas
 
@@ -225,8 +236,8 @@ def _sync_cards(relatorio, linhas):
         'destinos': cards,
         'total_registros': relatorio['total_registros'],
         'processados': len(relatorio['clientes']),
-        'inativos_nibo': sum(1 for l in linhas if 'Inativo no Nibo' in l['alertas']),
-        'docs_invalidos': sum(1 for l in linhas if 'Documento inválido' in l['alertas']),
+        'inativos_nibo': sum(1 for l in linhas if l['alerta_inativo_nibo']),
+        'docs_invalidos': sum(1 for l in linhas if l['alerta_doc_invalido']),
         'erros': len(relatorio['erros']),
     }
 
@@ -302,21 +313,21 @@ def exportar_sincronizacao_csv(request):
     relatorio = salvo['relatorio']
 
     nome = f"sincronizacao_clientes_{timezone.localtime():%Y%m%d_%H%M}.csv"
-    response = HttpResponse(content_type='text/csv; charset=utf-8')
-    response['Content-Disposition'] = f'attachment; filename="{nome}"'
-    response.write('﻿')  # BOM para o Excel reconhecer UTF-8
 
-    writer = csv.writer(response, delimiter=';')
+    # Monta em memória e codifica em utf-8-sig (UTF-8 com BOM): o Excel só reconhece
+    # acentos em CSV UTF-8 quando o BOM está presente.
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, delimiter=';')
     writer.writerow([
-        'Código', 'Nome', 'Documento', 'Tipo', 'Supera', 'Nibo', 'Asaas',
+        'Código', 'Nome', 'Documento', 'Tipo', 'Supera', 'Tabela Supera', 'Nibo', 'Asaas',
         'Nibo ID', 'Asaas ID', 'Alertas', 'Mensagens',
     ])
     for l in _sync_linhas(relatorio):
         writer.writerow([
             l['code'], l['name'], l['doc'], l['doc_type'],
-            l['db_label'], l['nibo_label'], l['asaas_label'],
+            l['db_label'], l.get('db_model', ''), l['nibo_label'], l['asaas_label'],
             l['nibo_id'] or '', l['asaas_id'] or '',
-            ' | '.join(l['alertas']), ' | '.join(l['messages']),
+            ' | '.join(a['texto'] for a in l['alertas']), ' | '.join(l['messages']),
         ])
     writer.writerow([])
     writer.writerow(['Arquivo', relatorio.get('arquivo', '')])
@@ -327,4 +338,7 @@ def exportar_sincronizacao_csv(request):
         writer.writerow(['Aviso', a])
     for e in relatorio['erros']:
         writer.writerow(['Erro', e])
+
+    response = HttpResponse(buffer.getvalue().encode('utf-8-sig'), content_type='text/csv; charset=utf-8')
+    response['Content-Disposition'] = f'attachment; filename="{nome}"'
     return response
