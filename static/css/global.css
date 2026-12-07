@@ -22,6 +22,28 @@ header.cabecalho_principal{
   padding: 20px;
 }
 
+/* Layout autenticado (base.html): a linha do grid fica travada na altura da
+   viewport, então a sidebar mantém o espaçamento compacto e não estica com o
+   conteúdo. A rolagem fica isolada no conteúdo principal (as páginas podem
+   sobrescrever o overflow do main, como o Kanban faz). */
+body.layout-app{
+  grid-template-rows: minmax(0, 1fr);
+}
+
+body.layout-app > header.cabecalho_principal{
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+body.layout-app > main.conteudo_principal{
+  min-height: 0;
+}
+
+main.conteudo_principal{
+  overflow-y: auto;
+}
+
 header.cabecalho_principal, main.conteudo_principal{
   background-color: var(--main-background);
   border-radius: 20px;

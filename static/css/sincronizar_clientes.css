@@ -172,7 +172,7 @@
     margin-bottom: 16px;
     padding: 16px 20px;
     border-radius: 12px;
-    border-left: 4px solid var(--st-ativo);
+    border-left: 4px solid #B9D037; /* mesma cor nos temas light e dark */
     background: var(--background-doc);
     color: var(--light-font);
     line-height: 1.5;
