@@ -104,6 +104,14 @@ HEADER_ALIASES: dict[str, str] = {
     "celular": "phone",
 }
 
+# Cabeçalhos de documento compostos, já normalizados. Cobre variações como
+# "C.N.P.J./C.P.F./C.E.I./C.A.E.P.F." -> "cnpjcpfceicaepf", "CPF/CNPJ",
+# "Nº CNPJ", "Número do CNPJ/CPF", "Inscrição (CNPJ/CPF)" etc.
+_DOC_HEADER = re.compile(
+    r"(?:inscricao|numero|nro|num|no|n)?(?:do|da|de)?"
+    r"(?:cnpj|cpf|cei|caepf|cno)+"
+)
+
 _XLS_MAGIC = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
 _ZIP_MAGIC = b"PK\x03\x04"
 _NON_DIGITS = re.compile(r"\D+")
@@ -116,7 +124,12 @@ _PHONE_SPLIT = re.compile(r"[/;,|]+|\s+e\s+|\s+ou\s+", re.IGNORECASE)
 # ---------------------------------------------------------------------------
 
 def normalize_header(value: Any) -> str:
-    """'Código' -> 'codigo', 'Inscrição Estadual' -> 'inscricaoestadual'."""
+    """
+    Remove acentos, pontuação, barras e espaços e deixa em minúsculas.
+
+    'Código' -> 'codigo', 'Inscrição Estadual' -> 'inscricaoestadual',
+    'C.N.P.J./C.P.F./C.E.I./C.A.E.P.F.' -> 'cnpjcpfceicaepf'.
+    """
     if value is None:
         return ""
     text = unicodedata.normalize("NFKD", str(value))
@@ -306,13 +319,23 @@ def _find_header(rows: list[list[Any]]) -> int | None:
     return None
 
 
+def resolve_header(value: Any) -> str | None:
+    """Retorna o campo (FIELDS) correspondente ao cabeçalho, ou None."""
+    key = normalize_header(value)
+    if not key:
+        return None
+    field = HEADER_ALIASES.get(key)
+    if field is None and _DOC_HEADER.fullmatch(key):
+        field = "doc"
+    return field
+
+
 def _map_columns(header: list[Any], warnings: list[str]) -> dict[int, str]:
     mapping: dict[int, str] = {}
     for col, value in enumerate(header):
-        key = normalize_header(value)
-        if not key:
+        if not normalize_header(value):
             continue  # coluna vazia
-        field = HEADER_ALIASES.get(key)
+        field = resolve_header(value)
         if field is None:
             warnings.append(f"Coluna '{cell_to_str(value)}' (col {col}) não reconhecida, ignorada")
             continue

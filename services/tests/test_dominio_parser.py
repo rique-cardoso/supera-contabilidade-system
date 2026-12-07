@@ -1,6 +1,6 @@
 from django.test import SimpleTestCase
 
-from services.dominio_parser import parse_dominio_file
+from services.dominio_parser import normalize_header, parse_dominio_file, resolve_header
 from services.tests.helpers import make_xlsx
 
 HEADER = ["Código", "Nome", "CNPJ/CPF", "UF", "E-mail", "Telefone"]
@@ -151,3 +151,42 @@ class TelefoneTests(SimpleTestCase):
         phone, avisos = self._phone("")
         self.assertIsNone(phone)
         self.assertFalse(any("telefone" in a for a in avisos))
+
+
+class CabecalhoDocumentoDominioTests(SimpleTestCase):
+    HEADER_REAL = "C.N.P.J./C.P.F./C.E.I./C.A.E.P.F."
+
+    def test_planilha_com_cabecalho_real_do_dominio(self):
+        data = make_xlsx([
+            ["Código", "Nome", self.HEADER_REAL, "UF"],
+            [1, "Empresa PJ", "11.222.333/0001-81", "SP"],
+            [2, "Pessoa PF", "123.456.789-09", "RJ"],
+        ])
+
+        registros, avisos = parse_dominio_file(data)
+
+        self.assertEqual(
+            [(r["code"], r["doc"], r["doc_type"]) for r in registros],
+            [("1", "11222333000181", "CNPJ"), ("2", "12345678909", "CPF")],
+        )
+        self.assertFalse(any("colunas obrigatórias ausentes" in a for a in avisos))
+        self.assertFalse(any("não reconhecida" in a for a in avisos))
+
+    def test_normaliza_removendo_pontuacao_e_barras(self):
+        self.assertEqual(normalize_header(self.HEADER_REAL), "cnpjcpfceicaepf")
+
+    def test_variacoes_de_cnpj_cpf_mapeiam_para_doc(self):
+        variacoes = [
+            self.HEADER_REAL,
+            "CNPJ", "CPF", "C.N.P.J.", "C.P.F.", "CNPJ/CPF", "CPF/CNPJ",
+            "CNPJ / CPF", "C.N.P.J./C.P.F.", "Nº CNPJ", "Número do CNPJ/CPF",
+            "Inscrição (CNPJ/CPF)", "CNPJ/CPF/CEI",
+        ]
+        for header in variacoes:
+            with self.subTest(header=header):
+                self.assertEqual(resolve_header(header), "doc")
+
+    def test_nao_confunde_outros_cabecalhos_com_doc(self):
+        for header in ("Inscrição Estadual", "Inscrição Municipal", "Número", "Código"):
+            with self.subTest(header=header):
+                self.assertNotEqual(resolve_header(header), "doc")
