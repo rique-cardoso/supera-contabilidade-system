@@ -8,6 +8,10 @@ class Cliente(models.Model):
     cpf = models.CharField(max_length=14, unique=True)
     data_criacao = models.DateTimeField(auto_now_add=True)
 
+    # IDs de integração com sistemas externos
+    asaas_id = models.CharField(max_length=100, blank=True, null=True, db_index=True)
+    nibo_id = models.CharField(max_length=100, blank=True, null=True, db_index=True)
+
     class Meta:
         verbose_name = "Cliente"
         verbose_name_plural = "Clientes"

@@ -176,3 +176,8 @@ EMAIL_USE_TLS = True
 EMAIL_HOST_USER = config('EMAIL_HOST_USER')
 EMAIL_HOST_PASSWORD = config('EMAIL_HOST_PASSWORD')
 DEFAULT_FROM_EMAIL = EMAIL_HOST_USER
+
+# Integrações externas (Nibo / Asaas)
+NIBO_API_KEY = config('NIBO_API_KEY', default='')
+NIBO_FIRM_ID = config('NIBO_FIRM_ID', default='')
+ASAAS_API_KEY = config('ASAAS_API_KEY', default='')
