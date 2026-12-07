@@ -4,7 +4,7 @@
 {% block title %}Sincronizar Clientes | Supera{% endblock %}
 
 {% block extra_css %}
-    <link rel="stylesheet" href="{% static 'css/sincronizar_clientes.css' %}?v=3"/>
+    <link rel="stylesheet" href="{% static 'css/sincronizar_clientes.css' %}?v=4"/>
 {% endblock %}
 
 {% block content %}
@@ -48,11 +48,33 @@
   </div>
   {% endif %}
 
-  <form method="post" enctype="multipart/form-data" class="sync-form" id="formSync">
+  <form method="post" enctype="multipart/form-data" class="sync-form" id="formSync" novalidate>
     {% csrf_token %}
     <div class="sync-form__arquivo">
-      <label for="arquivo">Planilha do Domínio (.xls ou .xlsx)</label>
-      <input type="file" name="arquivo" id="arquivo" accept=".xls,.xlsx" required>
+      <span class="sync-form__arquivo-titulo" id="arquivoTitulo">Planilha do Domínio (.xls ou .xlsx)</span>
+      <div class="sync-dropzone" id="dropzone">
+        <input type="file" name="arquivo" id="arquivo" accept=".xls,.xlsx" required
+               class="sync-dropzone__input" aria-labelledby="arquivoTitulo" aria-describedby="dropzoneErro">
+        <label for="arquivo" class="sync-dropzone__area" id="dropzoneArea">
+          <i class="fa-solid fa-cloud-arrow-up sync-dropzone__icone"></i>
+          <span class="sync-dropzone__texto"><strong>Arraste a planilha aqui</strong> ou clique para escolher</span>
+          <small class="sync-dropzone__dica">.xls ou .xlsx &middot; até 10 MB</small>
+        </label>
+        <div class="sync-dropzone__arquivo" id="dropzoneArquivo" hidden>
+          <i class="fa-regular fa-file-excel sync-dropzone__icone-arquivo"></i>
+          <div class="sync-dropzone__info">
+            <strong id="dropzoneNome"></strong>
+            <small id="dropzoneTamanho"></small>
+          </div>
+          <label for="arquivo" class="sync-dropzone__acao" title="Escolher outro arquivo">
+            <i class="fa-solid fa-arrow-right-arrow-left"></i> Trocar
+          </label>
+          <button type="button" class="sync-dropzone__acao sync-dropzone__acao--limpar" id="dropzoneLimpar" title="Remover arquivo">
+            <i class="fa-solid fa-xmark"></i> Limpar
+          </button>
+        </div>
+      </div>
+      <small class="sync-dropzone__erro" id="dropzoneErro" role="alert" hidden></small>
       <small class="sync-ajuda">A linha de cabeçalho deve começar pela coluna &ldquo;Código&rdquo;.</small>
     </div>
 
@@ -220,15 +242,131 @@
     const input = document.getElementById('arquivo');
     const btn = document.getElementById('btnSync');
 
-    input.addEventListener('change', function () {
-      const nome = (input.files[0] && input.files[0].name.toLowerCase()) || '';
-      if (nome && !(nome.endsWith('.xls') || nome.endsWith('.xlsx'))) {
-        alert('Envie um arquivo .xls ou .xlsx.');
-        input.value = '';
+    // ---- Dropzone da planilha (o input file real continua sendo enviado) ----
+    const TAMANHO_MAX = 10 * 1024 * 1024; // mesmo limite da view (SYNC_TAMANHO_MAX)
+    const EXTENSOES = ['.xls', '.xlsx'];
+    const zona = document.getElementById('dropzone');
+    const area = document.getElementById('dropzoneArea');
+    const caixaArquivo = document.getElementById('dropzoneArquivo');
+    const nomeEl = document.getElementById('dropzoneNome');
+    const tamanhoEl = document.getElementById('dropzoneTamanho');
+    const erroEl = document.getElementById('dropzoneErro');
+    let contadorDrag = 0;
+
+    function formatarTamanho(bytes) {
+      if (bytes < 1024) return bytes + ' B';
+      if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1).replace('.', ',') + ' KB';
+      return (bytes / (1024 * 1024)).toFixed(2).replace('.', ',') + ' MB';
+    }
+
+    function validar(arquivo) {
+      const nome = arquivo.name.toLowerCase();
+      if (!EXTENSOES.some(function (ext) { return nome.endsWith(ext); })) {
+        return 'Extensão inválida em "' + arquivo.name + '". Envie um arquivo .xls ou .xlsx.';
       }
+      if (arquivo.size > TAMANHO_MAX) {
+        return 'Arquivo "' + arquivo.name + '" tem ' + formatarTamanho(arquivo.size) + '; o limite é 10 MB.';
+      }
+      return '';
+    }
+
+    function mostrarErro(msg) {
+      erroEl.textContent = msg;
+      erroEl.hidden = !msg;
+      zona.classList.toggle('is-invalid', !!msg);
+    }
+
+    function atualizarVisual() {
+      const arquivo = input.files[0];
+      zona.classList.toggle('has-file', !!arquivo);
+      area.hidden = !!arquivo;
+      caixaArquivo.hidden = !arquivo;
+      if (arquivo) {
+        nomeEl.textContent = arquivo.name;
+        nomeEl.title = arquivo.name;
+        tamanhoEl.textContent = formatarTamanho(arquivo.size);
+      }
+    }
+
+    function limpar() {
+      input.value = '';
+      atualizarVisual();
+    }
+
+    // Seleção pelo diálogo nativo (clique na área ou em "Trocar")
+    input.addEventListener('change', function () {
+      const arquivo = input.files[0];
+      const erro = arquivo ? validar(arquivo) : '';
+      mostrarErro(erro);
+      if (erro) input.value = '';
+      atualizarVisual();
     });
 
+    // Impede o navegador de abrir o arquivo se ele for solto fora da zona
+    ['dragover', 'drop'].forEach(function (evt) {
+      window.addEventListener(evt, function (e) { e.preventDefault(); });
+    });
+
+    ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(function (evt) {
+      zona.addEventListener(evt, function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+    });
+
+    zona.addEventListener('dragenter', function () {
+      contadorDrag++;
+      zona.classList.add('is-dragover');
+    });
+    zona.addEventListener('dragover', function (e) {
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+      zona.classList.add('is-dragover');
+    });
+    zona.addEventListener('dragleave', function () {
+      contadorDrag = Math.max(0, contadorDrag - 1);
+      if (!contadorDrag) zona.classList.remove('is-dragover');
+    });
+    zona.addEventListener('drop', function (e) {
+      contadorDrag = 0;
+      zona.classList.remove('is-dragover');
+      const arquivos = (e.dataTransfer && e.dataTransfer.files) || [];
+      if (!arquivos.length) return;
+      if (arquivos.length > 1) {
+        mostrarErro('Solte apenas um arquivo por vez.');
+        return;
+      }
+      const erro = validar(arquivos[0]);
+      mostrarErro(erro);
+      if (erro) return; // mantém o arquivo anterior (se houver)
+      // Transfere o arquivo solto para o input real, preservando o POST multipart do Django
+      const dt = new DataTransfer();
+      dt.items.add(arquivos[0]);
+      input.files = dt.files;
+      atualizarVisual();
+    });
+
+    document.getElementById('dropzoneLimpar').addEventListener('click', function () {
+      limpar();
+      mostrarErro('');
+    });
+
+    // Restaura o visual se o navegador preservar o arquivo (voltar/recarregar)
+    atualizarVisual();
+
     form.addEventListener('submit', function (e) {
+      const arquivoAtual = input.files[0];
+      if (!arquivoAtual) {
+        e.preventDefault();
+        mostrarErro('Selecione ou arraste a planilha do Domínio (.xls ou .xlsx).');
+        zona.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        return;
+      }
+      const erroArquivo = validar(arquivoAtual);
+      if (erroArquivo) {
+        e.preventDefault();
+        mostrarErro(erroArquivo);
+        return;
+      }
       const destinos = form.querySelectorAll('input[name="sync_db"]:checked, input[name="sync_nibo"]:checked, input[name="sync_asaas"]:checked');
       if (!destinos.length) {
         e.preventDefault();

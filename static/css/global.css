@@ -22,22 +22,102 @@ header.cabecalho_principal{
   padding: 20px;
 }
 
-/* Layout autenticado (base.html): a linha do grid fica travada na altura da
-   viewport, então a sidebar mantém o espaçamento compacto e não estica com o
-   conteúdo. A rolagem fica isolada no conteúdo principal (as páginas podem
-   sobrescrever o overflow do main, como o Kanban faz). */
+/* ============================================================
+   LAYOUT AUTENTICADO (base.html -> body.layout-app)
+
+   Causa raiz do "esticamento" da sidebar: o body é um grid de altura 100vh,
+   mas a linha implícita do grid é "auto", que cresce até a altura mínima do
+   conteúdo do <main> (ex.: tabela de 400 linhas do relatório). Com
+   align-items: stretch (padrão), o <header> esticava junto, e como ele é um
+   grid com linhas "auto" + align-content: stretch, a sobra era distribuída
+   entre logo, botões Light/Dark, Menu, Geral e rodapé, espalhando tudo por
+   milhares de pixels.
+
+   Correção (desktop): a página fica travada em 1 viewport, a única linha do
+   grid é minmax(0, 1fr) (não cresce com o conteúdo), a sidebar empilha os
+   blocos no topo (flex column, rodapé empurrado para baixo) e a rolagem fica
+   apenas dentro do <main>. Nenhum ancestral depende de position: sticky.
+   ============================================================ */
+html:has(> body.layout-app){
+  height: 100%;
+  overflow: hidden;
+}
+
 body.layout-app{
+  height: 100vh;
+  height: 100dvh;
   grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+  overflow: hidden;
 }
 
 body.layout-app > header.cabecalho_principal{
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
   height: 100%;
+  max-height: 100%;
   min-height: 0;
-  overflow-y: auto;
+  overflow-y: auto; /* telas muito baixas: rola só a sidebar, sem esticar */
+  overflow-x: hidden;
+}
+
+body.layout-app > header.cabecalho_principal > nav{
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+
+body.layout-app > header.cabecalho_principal div.nav_menu{
+  margin-bottom: 0 !important; /* espaçamento vem do gap do nav */
+}
+
+body.layout-app > header.cabecalho_principal h2{
+  margin-bottom: 0.8em;
+}
+
+body.layout-app > header.cabecalho_principal > div:last-of-type{
+  margin-top: auto; /* rodapé no fim da sidebar, sem esticar os demais blocos */
 }
 
 body.layout-app > main.conteudo_principal{
   min-height: 0;
+  min-width: 0;
+  height: 100%;
+}
+
+/* Mobile/tablet: volta ao fluxo normal do documento (sem travar a altura). */
+@media (max-width: 900px){
+  html:has(> body.layout-app){
+    height: auto;
+    overflow: visible;
+  }
+
+  body.layout-app{
+    height: auto;
+    min-height: 100vh;
+    grid-template-columns: 1fr;
+    grid-template-rows: auto auto;
+    overflow: visible;
+  }
+
+  body.layout-app > header.cabecalho_principal{
+    height: auto;
+    max-height: none;
+    overflow: visible;
+  }
+
+  body.layout-app > header.cabecalho_principal > div.container_logo{
+    padding: 10px 30px 0;
+  }
+
+  body.layout-app > header.cabecalho_principal > div.container_logo > img{
+    max-width: 260px;
+  }
+
+  body.layout-app > main.conteudo_principal{
+    height: auto;
+  }
 }
 
 main.conteudo_principal{

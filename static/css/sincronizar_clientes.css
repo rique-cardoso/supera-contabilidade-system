@@ -28,9 +28,96 @@
 
 .sync-form label { color: var(--light-font); }
 
-.sync-form__arquivo { display: flex; flex-direction: column; gap: 8px; }
-.sync-form__arquivo label { font-weight: bold; color: #8c8f94; }
-.sync-form__arquivo input { color: var(--light-font2); }
+.sync-form__arquivo { display: flex; flex-direction: column; gap: 8px; flex: 1 1 340px; min-width: 0; max-width: 520px; }
+.sync-form__arquivo-titulo { font-weight: bold; color: #8c8f94; }
+
+/* Dropzone da planilha (envolve o input file real, que continua no POST) */
+.sync-dropzone {
+    position: relative;
+    border: 2px dashed var(--contour-form);
+    border-radius: 12px;
+    background: var(--main-background);
+    color: var(--light-font);
+    transition: border-color .15s ease, background-color .15s ease, box-shadow .15s ease;
+}
+.sync-dropzone__input { /* visualmente oculto, mas acessível e enviado no form */
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+    border: 0;
+}
+.sync-dropzone__area {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 22px 16px;
+    text-align: center;
+    cursor: pointer;
+    color: var(--light-font);
+    font-weight: normal;
+}
+.sync-dropzone__area[hidden], .sync-dropzone__arquivo[hidden] { display: none; }
+.sync-dropzone__icone { font-size: 1.9rem; color: var(--icons); transition: color .15s ease; }
+.sync-dropzone__texto strong { color: var(--light-font2); }
+.sync-dropzone__dica { color: var(--icons); font-size: .8rem; }
+
+.sync-dropzone:hover,
+.sync-dropzone:focus-within { border-color: #B9D037; }
+.sync-dropzone:hover .sync-dropzone__icone { color: #B9D037; }
+.sync-dropzone:focus-within { box-shadow: 0 0 0 3px rgba(185, 208, 55, .25); }
+
+.sync-dropzone.is-dragover {
+    border-color: #B9D037;
+    border-style: solid;
+    background: rgba(185, 208, 55, .14);
+}
+.sync-dropzone.is-dragover .sync-dropzone__icone { color: #B9D037; }
+.sync-dropzone.is-dragover * { pointer-events: none; } /* evita dragleave ao passar pelos filhos */
+
+.sync-dropzone.has-file { border-style: solid; border-color: #B9D037; }
+.sync-dropzone.is-invalid { border-color: var(--st-vencido); }
+
+.sync-dropzone__arquivo {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 14px 16px;
+}
+.sync-dropzone__icone-arquivo { font-size: 1.8rem; color: var(--st-concluido); }
+.sync-dropzone__info { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.sync-dropzone__info strong {
+    color: var(--light-font2);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.sync-dropzone__info small { color: var(--icons); font-size: .8rem; }
+.sync-dropzone__acao {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+    border: 1px solid var(--contour-form);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--light-font);
+    font-size: .8rem;
+    font-weight: bold;
+    font-family: inherit;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: border-color .15s ease, color .15s ease;
+}
+.sync-dropzone__acao:hover { border-color: #B9D037; color: var(--light-font2); }
+.sync-dropzone__acao--limpar:hover { border-color: var(--st-vencido); color: var(--st-vencido); }
+.sync-dropzone__erro { color: var(--st-vencido); font-size: .8rem; font-weight: 600; }
+.sync-dropzone__erro[hidden] { display: none; }
 
 .sync-form__destinos {
     border: 1px solid var(--contour-form);
