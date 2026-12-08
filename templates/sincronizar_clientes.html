@@ -4,7 +4,7 @@
 {% block title %}Sincronizar Clientes | Supera{% endblock %}
 
 {% block extra_css %}
-    <link rel="stylesheet" href="{% static 'css/sincronizar_clientes.css' %}?v=4"/>
+    <link rel="stylesheet" href="{% static 'css/sincronizar_clientes.css' %}?v=6"/>
 {% endblock %}
 
 {% block content %}
@@ -110,6 +110,18 @@
       requisições do Nibo. Não feche nem recarregue a página.
     </p>
   </form>
+
+  {% comment %} Camada exibida assim que um arquivo é arrastado para dentro da janela {% endcomment %}
+  <div class="sync-drop-overlay" id="dropOverlay" aria-hidden="true">
+    <div class="sync-drop-overlay__alvo">
+      <div class="sync-drop-overlay__icone">
+        <i class="fa-regular fa-file-excel sync-drop-overlay__arquivo"></i>
+        <i class="fa-solid fa-arrow-down sync-drop-overlay__seta"></i>
+      </div>
+      <strong class="sync-drop-overlay__titulo" id="dropOverlayTitulo">Solte a planilha aqui</strong>
+      <span class="sync-drop-overlay__dica" id="dropOverlayDica">.xls ou .xlsx &middot; até 10 MB</span>
+    </div>
+  </div>
 
   {% if relatorio %}
   <section class="sync-resultado">
@@ -251,7 +263,6 @@
     const nomeEl = document.getElementById('dropzoneNome');
     const tamanhoEl = document.getElementById('dropzoneTamanho');
     const erroEl = document.getElementById('dropzoneErro');
-    let contadorDrag = 0;
 
     function formatarTamanho(bytes) {
       if (bytes < 1024) return bytes + ' B';
@@ -293,56 +304,159 @@
       atualizarVisual();
     }
 
-    // Seleção pelo diálogo nativo (clique na área ou em "Trocar")
-    input.addEventListener('change', function () {
+    // Seleção pelo diálogo nativo (clique na área ou em "Trocar") ou soltura sobre o input
+    function processarInput() {
+      const arraste = veioDeArraste;
+      veioDeArraste = false;
+      if (input.files.length > 1) {
+        mostrarErro('Solte apenas um arquivo por vez.');
+        restaurarAnterior();
+        atualizarVisual();
+        animar('is-recusado');
+        return;
+      }
       const arquivo = input.files[0];
       const erro = arquivo ? validar(arquivo) : '';
       mostrarErro(erro);
-      if (erro) input.value = '';
+      if (erro) {
+        if (arraste) restaurarAnterior(); else input.value = '';
+      }
       atualizarVisual();
-    });
+      if (arraste) {
+        animar(erro ? 'is-recusado' : 'is-recebido');
+        zona.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }
+    input.addEventListener('change', processarInput);
 
-    // Impede o navegador de abrir o arquivo se ele for solto fora da zona
-    ['dragover', 'drop'].forEach(function (evt) {
-      window.addEventListener(evt, function (e) { e.preventDefault(); });
-    });
+    // ---- Arraste: a página inteira vira área de soltura assim que um arquivo entra na janela ----
+    const overlay = document.getElementById('dropOverlay');
+    const overlayTitulo = document.getElementById('dropOverlayTitulo');
+    const overlayDica = document.getElementById('dropOverlayDica');
+    const MIMES_PLANILHA = [
+      'application/vnd.ms-excel',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    ];
+    let timerSaida = null;
 
-    ['dragenter', 'dragover', 'dragleave', 'drop'].forEach(function (evt) {
-      zona.addEventListener(evt, function (e) {
-        e.preventDefault();
-        e.stopPropagation();
-      });
-    });
+    // Estratégia: enquanto um arquivo é arrastado sobre a janela, o PRÓPRIO <input type="file">
+    // (transparente) é esticado sobre a tela inteira. Quem recebe o drop é o input nativo do
+    // navegador -- o mesmo mecanismo que já funcionava ao soltar sobre o botão --, sem depender de
+    // dropEffect/relatedTarget, que variam entre navegadores e gerenciadores de arquivos no Linux.
+    // A camada #dropOverlay fica logo abaixo dele, só como indicação visual.
+    let ultimoValido = null; // arquivo aceito antes do drop, restaurado se o novo for recusado
+    let modoArraste = false;
+    let veioDeArraste = false;
 
-    zona.addEventListener('dragenter', function () {
-      contadorDrag++;
+    function arrastandoArquivo(e) {
+      const tipos = e.dataTransfer && e.dataTransfer.types;
+      return !!tipos && Array.prototype.indexOf.call(tipos, 'Files') !== -1;
+    }
+
+    // Durante o arraste o navegador só expõe o MIME (às vezes vazio). Só sinaliza
+    // problema quando há certeza; a validação definitiva acontece no change do input.
+    function avisoPrevio(e) {
+      const itens = (e.dataTransfer && e.dataTransfer.items) || [];
+      if (itens.length > 1) return 'Apenas um arquivo por vez';
+      const tipo = itens[0] && itens[0].type;
+      if (tipo && MIMES_PLANILHA.indexOf(tipo) === -1) return 'Esse arquivo não parece ser uma planilha';
+      return '';
+    }
+
+    function armarTimerSaida() {
+      // Rede de segurança: se o arraste for cancelado (Esc) sem dragleave, some sozinho
+      clearTimeout(timerSaida);
+      timerSaida = setTimeout(desativarArraste, 1500);
+    }
+
+    function ativarArraste(e) {
+      armarTimerSaida();
+      if (modoArraste) return;
+      modoArraste = true;
+      const aviso = avisoPrevio(e);
+      overlay.classList.toggle('is-alerta', !!aviso);
+      overlayTitulo.textContent = aviso || 'Solte a planilha em qualquer lugar';
+      overlayDica.textContent = aviso ? 'Envie um único arquivo .xls ou .xlsx' : '.xls ou .xlsx · até 10 MB';
+      zona.classList.remove('is-recebido', 'is-recusado'); // transform no ancestral quebraria o position:fixed
+      ultimoValido = input.files[0] || null;
+      input.classList.add('is-alvo-tela');
+      overlay.classList.add('is-ativo');
       zona.classList.add('is-dragover');
-    });
-    zona.addEventListener('dragover', function (e) {
-      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-      zona.classList.add('is-dragover');
-    });
-    zona.addEventListener('dragleave', function () {
-      contadorDrag = Math.max(0, contadorDrag - 1);
-      if (!contadorDrag) zona.classList.remove('is-dragover');
-    });
-    zona.addEventListener('drop', function (e) {
-      contadorDrag = 0;
+    }
+
+    function desativarArraste() {
+      clearTimeout(timerSaida);
+      modoArraste = false;
+      input.classList.remove('is-alvo-tela');
+      overlay.classList.remove('is-ativo');
       zona.classList.remove('is-dragover');
-      const arquivos = (e.dataTransfer && e.dataTransfer.files) || [];
-      if (!arquivos.length) return;
+    }
+
+    window.addEventListener('dragenter', function (e) {
+      if (arrastandoArquivo(e)) ativarArraste(e);
+    });
+    window.addEventListener('dragover', function (e) {
+      if (!arrastandoArquivo(e)) return;
+      ativarArraste(e);
+      // Se o cursor estiver sobre qualquer coisa que não seja o input (ex.: antes dele
+      // cobrir a tela), impede o navegador de abrir/baixar o arquivo.
+      if (e.target !== input) e.preventDefault();
+    });
+    // Com o input cobrindo a tela, um dragleave nele significa que o cursor saiu da janela
+    input.addEventListener('dragleave', function () {
+      if (modoArraste) desativarArraste();
+    });
+    input.addEventListener('drop', function () {
+      // NÃO chamar preventDefault: o navegador preenche input.files e dispara 'change'
+      veioDeArraste = true;
+      desativarArraste();
+      // Soltar o mesmo arquivo de novo não dispara 'change'; processa mesmo assim
+      setTimeout(function () { if (veioDeArraste) processarInput(); }, 100);
+    });
+    window.addEventListener('drop', function (e) {
+      if (e.target === input) return; // tratado nativamente pelo input
+      e.preventDefault();
+      desativarArraste();
+      if (arrastandoArquivo(e)) receberArquivos(e.dataTransfer.files); // fallback
+    });
+    window.addEventListener('dragend', desativarArraste);
+
+    function restaurarAnterior() {
+      if (ultimoValido) {
+        const dt = new DataTransfer();
+        dt.items.add(ultimoValido);
+        input.files = dt.files;
+      } else {
+        input.value = '';
+      }
+    }
+
+    function receberArquivos(arquivos) {
+      if (!arquivos || !arquivos.length) return;
       if (arquivos.length > 1) {
         mostrarErro('Solte apenas um arquivo por vez.');
+        animar('is-recusado');
         return;
       }
       const erro = validar(arquivos[0]);
       mostrarErro(erro);
-      if (erro) return; // mantém o arquivo anterior (se houver)
+      if (erro) { animar('is-recusado'); return; } // mantém o arquivo anterior (se houver)
       // Transfere o arquivo solto para o input real, preservando o POST multipart do Django
       const dt = new DataTransfer();
       dt.items.add(arquivos[0]);
       input.files = dt.files;
       atualizarVisual();
+      animar('is-recebido');
+      zona.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    function animar(classe) {
+      zona.classList.remove('is-recebido', 'is-recusado');
+      void zona.offsetWidth; // reinicia a animação se a classe for reaplicada
+      zona.classList.add(classe);
+    }
+    zona.addEventListener('animationend', function (e) {
+      if (e.target === zona) zona.classList.remove('is-recebido', 'is-recusado');
     });
 
     document.getElementById('dropzoneLimpar').addEventListener('click', function () {
